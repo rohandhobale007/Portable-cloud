@@ -1,0 +1,106 @@
+import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { ImageIcon } from 'lucide-react'
+import { Photo } from '../../data/Photo'
+import { useDevices } from '../../context/DeviceContext'
+import { useP2P } from '../../context/P2PContext'
+import styles from './PhotoCard.module.css'
+
+const visibilityCallbacks = new Map<Element, (visible: boolean) => void>()
+const photoObserver =
+  typeof IntersectionObserver === 'undefined'
+    ? null
+    : new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            visibilityCallbacks.get(entry.target)?.(entry.isIntersecting)
+          }
+        },
+        { rootMargin: '400px' }
+      )
+
+interface PhotoCardProps {
+  photo: Photo
+  onClick: () => void
+}
+
+function PhotoCard({ photo, onClick }: PhotoCardProps): ReactElement {
+  const cardRef = useRef<HTMLButtonElement>(null)
+  const [nearViewport, setNearViewport] = useState(() => photoObserver === null)
+  const [loaded, setLoaded] = useState(false)
+  const [error, setError] = useState(false)
+  const [blobUrl, setBlobUrl] = useState<string | null>(null)
+
+  const { activeDevice } = useDevices()
+  const { getRemoteFileBlob } = useP2P()
+
+  useEffect(() => {
+    const card = cardRef.current
+    if (!card || !photoObserver) return
+    visibilityCallbacks.set(card, setNearViewport)
+    photoObserver.observe(card)
+    return () => {
+      photoObserver.unobserve(card)
+      visibilityCallbacks.delete(card)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!nearViewport || !activeDevice) return
+
+    const controller = new AbortController()
+    let objectUrl: string | null = null
+    setError(false)
+
+    getRemoteFileBlob(activeDevice, photo.id, 'image/jpeg', undefined, controller.signal)
+      .then((blob) => {
+        if (!controller.signal.aborted) {
+          objectUrl = URL.createObjectURL(blob)
+          setBlobUrl(objectUrl)
+        }
+      })
+      .catch((err) => {
+        if (!controller.signal.aborted && err?.message !== 'Transfer cancelled') {
+          setError(true)
+        }
+      })
+
+    return () => {
+      controller.abort()
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl)
+      }
+    }
+  }, [nearViewport, activeDevice, photo.id, getRemoteFileBlob])
+
+  return (
+    <button
+      type="button"
+      ref={cardRef}
+      className={styles.card}
+      onClick={onClick}
+      aria-label={`Open ${photo.name}`}
+    >
+      {nearViewport && !error && blobUrl && (
+        <img
+          className={styles.image}
+          src={blobUrl}
+          alt={photo.name}
+          style={{ opacity: loaded ? 1 : 0 }}
+          onLoad={() => setLoaded(true)}
+          onError={() => setError(true)}
+          loading="lazy"
+          decoding="async"
+          draggable={false}
+        />
+      )}
+      {error && (
+        <div className={styles.placeholder}>
+          <ImageIcon size={22} />
+        </div>
+      )}
+      {!loaded && !error && <div className={`${styles.placeholder} ${styles.skeleton}`} />}
+    </button>
+  )
+}
+
+export default PhotoCard

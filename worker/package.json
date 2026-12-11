@@ -1,0 +1,16 @@
+{
+  "name": "relay-signal-worker",
+  "version": "1.0.0",
+  "description": "Ephemeral WebRTC signaling worker for portable-cloud P2P remote drives (Zero Storage)",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "wrangler dev --ip 0.0.0.0",
+    "deploy": "wrangler deploy",
+    "test": "node --test src/*.test.js"
+  },
+  "devDependencies": {
+    "wrangler": "^3.114.0"
+  }
+}
+

@@ -1,0 +1,80 @@
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 14px;
+}
+
+.title {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.photoCount {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  font-weight: 400;
+  margin-left: 8px;
+}
+
+.dateGroup {
+  margin-bottom: 20px;
+}
+
+.dateLabel {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-bottom: 8px;
+}
+
+.photoGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+@media (min-width: 600px) {
+  .photoGrid {
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 8px;
+  }
+}
+
+.empty {
+  padding: 42px 16px;
+  text-align: center;
+  color: var(--text-tertiary);
+  font-size: 13px;
+}
+
+.loadingCard {
+  aspect-ratio: 1 / 1;
+  border-radius: var(--radius-md);
+  background: var(--bg-tertiary);
+}
+
+.skeleton {
+  background: linear-gradient(
+    100deg,
+    var(--bg-tertiary) 20%,
+    var(--bg-hover) 38%,
+    var(--bg-tertiary) 56%
+  );
+  background-size: 200% 100%;
+  animation: photo-shimmer 1.3s ease-in-out infinite;
+}
+
+.loadMore {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+  padding: 8px 0;
+}
+
+@keyframes photo-shimmer {
+  to {
+    background-position-x: -200%;
+  }
+}

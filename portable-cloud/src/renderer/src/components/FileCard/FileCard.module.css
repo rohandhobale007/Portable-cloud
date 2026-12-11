@@ -1,0 +1,151 @@
+.card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 14px 10px 12px;
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+  transition: background-color var(--transition-fast), box-shadow var(--transition-fast);
+  user-select: none;
+  text-align: center;
+  gap: 8px;
+}
+
+.card:hover {
+  background: var(--bg-hover);
+  box-shadow: var(--shadow-sm);
+}
+
+.iconWrapper {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-md);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  transition: background-color var(--transition-fast);
+}
+
+.card:hover .iconWrapper {
+  background: var(--bg-tertiary);
+}
+
+.fileName {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-primary);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fileMeta {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+/* List view */
+.listCard {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  padding: 8px 12px;
+  border-radius: var(--radius-md);
+  gap: 12px;
+  cursor: pointer;
+  transition: background-color var(--transition-fast);
+  text-align: left;
+}
+
+.listCard:hover {
+  background: var(--bg-hover);
+}
+
+.listCard .iconWrapper {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+}
+
+.listInfo {
+  flex: 1;
+  min-width: 0;
+}
+
+.listName {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.listMeta {
+  font-size: 11px;
+  color: var(--text-tertiary);
+}
+
+.listSize {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  min-width: 70px;
+  text-align: right;
+}
+
+.listDate {
+  font-size: 12px;
+  color: var(--text-tertiary);
+  min-width: 90px;
+  text-align: right;
+}
+
+.highlight {
+  background: rgba(59, 130, 246, 0.22);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.cardActions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+
+.card .cardActions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+
+.card:hover .cardActions,
+.card:focus-within .cardActions,
+.listCard:hover .cardActions,
+.listCard:focus-within .cardActions {
+  opacity: 1;
+}
+
+.actionBtn {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-sm, 6px);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.actionBtn:hover {
+  background: var(--bg-tertiary);
+  color: var(--text-primary);
+}
