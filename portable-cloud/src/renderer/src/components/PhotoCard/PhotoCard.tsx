@@ -10,6 +10,24 @@ const photoObserver = typeof IntersectionObserver === 'undefined' ? null : new I
   for (const entry of entries) visibilityCallbacks.get(entry.target)?.(entry.isIntersecting)
 }, { rootMargin: '500px' })
 
+const MAX_CONCURRENT_REMOTE_THUMBS = 6
+let activeRemoteThumbs = 0
+const thumbWaiters: Array<() => void> = []
+
+async function withThumbSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeRemoteThumbs >= MAX_CONCURRENT_REMOTE_THUMBS) {
+    await new Promise<void>((resolve) => thumbWaiters.push(resolve))
+  }
+  activeRemoteThumbs += 1
+  try {
+    return await fn()
+  } finally {
+    activeRemoteThumbs -= 1
+    const next = thumbWaiters.shift()
+    if (next) next()
+  }
+}
+
 interface PhotoCardProps {
   photo: Photo
   onClick: () => void
@@ -20,31 +38,50 @@ function PhotoCard({ photo, onClick }: PhotoCardProps): JSX.Element {
   const [nearViewport, setNearViewport] = useState(() => photoObserver === null)
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState(false)
+  const [retryCount, setRetryCount] = useState(0)
   const [remoteBlobUrl, setRemoteBlobUrl] = useState<string | null>(null)
 
   const { activeDevice } = useDevices()
-  const { getRemoteFileBlob } = useP2P()
+  const { getRemoteFileBlob, getRemotePhotoThumbnail } = useP2P()
   const isRemote = photo.url.startsWith('webrtc:') || activeDevice?.source === 'remote'
 
   useEffect(() => {
     if (!nearViewport || !isRemote || !activeDevice) return
-    let cancelled = false
-    getRemoteFileBlob(activeDevice, photo.id, 'image/jpeg')
-      .then((blob) => {
-        if (!cancelled) {
-          const url = URL.createObjectURL(blob)
-          setRemoteBlobUrl(url)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setError(true)
-      })
+    let ownedUrl: string | undefined
+    setRemoteBlobUrl(null)
+    const controller = new AbortController()
+    void withThumbSlot(async () => {
+      if (controller.signal.aborted) return
+      const thumbDataUrl = await getRemotePhotoThumbnail(
+        activeDevice,
+        photo.path || photo.id,
+        'sm',
+        controller.signal
+      ).catch(() => null)
+      if (controller.signal.aborted) return
+      if (thumbDataUrl) {
+        setRemoteBlobUrl(thumbDataUrl)
+        return
+      }
+      if ((photo.rawSize || 0) > 12 * 1024 * 1024) {
+        setError(true)
+        return
+      }
+      const blob = await getRemoteFileBlob(activeDevice, photo.id, 'image/jpeg', undefined, controller.signal)
+      if (!controller.signal.aborted) {
+        ownedUrl = URL.createObjectURL(blob)
+        setRemoteBlobUrl(ownedUrl)
+      }
+    }).catch(() => {
+      if (!controller.signal.aborted) setError(true)
+    })
     return () => {
-      cancelled = true
+      controller.abort()
+      if (ownedUrl) URL.revokeObjectURL(ownedUrl)
     }
-  }, [nearViewport, isRemote, activeDevice, photo.id, getRemoteFileBlob])
+  }, [nearViewport, isRemote, activeDevice?.id, photo.id, photo.path, photo.rawSize, retryCount, getRemoteFileBlob, getRemotePhotoThumbnail])
 
-  const imageSrc = isRemote ? remoteBlobUrl : photo.thumbnail
+  const imageSrc = isRemote ? remoteBlobUrl : retryCount > 0 ? photo.url : photo.thumbnail
 
   useEffect(() => {
     const card = cardRef.current
@@ -72,7 +109,13 @@ function PhotoCard({ photo, onClick }: PhotoCardProps): JSX.Element {
           alt={photo.name}
           style={{ opacity: loaded ? 1 : 0 }}
           onLoad={() => setLoaded(true)}
-          onError={() => setError(true)}
+          onError={() => {
+            if (retryCount === 0) {
+              setRetryCount(1)
+            } else {
+              setError(true)
+            }
+          }}
           loading="lazy"
           decoding="async"
           fetchPriority="low"

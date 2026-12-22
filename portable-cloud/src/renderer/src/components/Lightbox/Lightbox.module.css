@@ -96,3 +96,14 @@
   font-size: 11px;
   opacity: 0.7;
 }
+
+.zoomBtn {
+  position: fixed;
+  top: 16px;
+  right: 62px;
+  padding: 8px 12px;
+  color: white;
+  background: #343434;
+  border-radius: var(--radius-md);
+  z-index: 2001;
+}

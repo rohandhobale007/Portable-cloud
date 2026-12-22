@@ -13,9 +13,10 @@
 }
 
 .title {
-  font-size: 16px;
+  font-size: 20px;
   font-weight: 600;
   color: var(--text-primary);
+  letter-spacing: -0.025em;
 }
 
 .countBadge {
@@ -61,11 +62,17 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-secondary);
+  background: var(--bg-input);
+  border: 1px solid var(--border-primary);
   border-radius: var(--radius-md);
-  padding: 0 10px;
-  height: 32px;
+  padding: 0 11px;
+  height: 33px;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
+}
+
+.searchBox:focus-within {
+  border-color: var(--border-active);
+  background: var(--bg-card);
 }
 
 .searchIcon {
@@ -102,15 +109,17 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 10px;
+  height: 33px;
+  padding: 0 11px;
   border-radius: var(--radius-md);
-  background: var(--bg-secondary);
-  border: 1px solid var(--border-secondary);
+  background: var(--bg-card);
+  border: 1px solid var(--border-primary);
   color: var(--text-secondary);
   font-size: 12px;
   font-weight: 500;
   cursor: pointer;
+  box-shadow: var(--shadow-sm);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), color var(--transition-fast);
 }
 
 .toggleBtn:hover {

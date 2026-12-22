@@ -3,6 +3,7 @@ import { Device } from '../data/Device'
 import { FileItem } from '../data/FileItem'
 import { SignalingClient } from './signaling'
 import { PeerManager } from './peers'
+import type { FileRequest } from './browse-protocol'
 import { BrowseProtocol } from './browse-protocol'
 import {
   createRoomSession,
@@ -28,6 +29,13 @@ export interface ViewerSessionInfo {
   connectedAt: number
   connectionType: 'direct' | 'relayed' | 'unknown'
   iceState: string
+  iceGatheringState?: string
+  localCandidateType?: string
+  remoteCandidateType?: string
+  transportProtocol?: string
+  rttMs?: number | null
+  connectDurationMs?: number | null
+  failureCount?: number
   bytesTransferred: number
   lastActivity: number
   currentFile?: string
@@ -84,6 +92,7 @@ export interface GoOnlineOptions {
   ttlSeconds?: number
   neverExpire?: boolean
   password?: string
+  approveRequests?: boolean
   allowDownloads?: boolean
   scopedFile?: {
     deviceId: string
@@ -104,6 +113,8 @@ export interface P2PContextType {
   neverExpire: boolean
   passwordProtected: boolean
   allowDownloads: boolean
+  fileRequests: FileRequest[]
+  decideRequest: (peerId: string, reqId: number, accept: boolean) => void
   setAllowDownloads: (allow: boolean) => void
   scopedShareName: string | null
   turnActive: boolean
@@ -144,20 +155,30 @@ export interface P2PContextType {
   disconnectViewer: (peerId: string) => void
   disconnectAllViewers: () => void
   exportSanitizedDiagnostics: () => string
-  joinRoom: (code: string) => Promise<void>
+  joinRoom: (code: string, password?: string) => Promise<void>
   leaveRoom: () => void
   browseRemoteDirectory: (device: Device, dirPath: string) => Promise<FileItem[]>
   probeRemoteVideo: (device: Device, filePath: string) => Promise<import('./types').BrowseVideoProbeResponse>
+  prepareRemoteVideoPreview: (device: Device, filePath: string) => Promise<import('./types').BrowseVideoPreviewResponse>
   getRemoteVideoThumbnail: (device: Device, filePath: string, signal?: AbortSignal) => Promise<string | null>
+  getRemotePhotoThumbnail: (device: Device, filePath: string, size?: 'sm' | 'md', signal?: AbortSignal) => Promise<string | null>
   getRemoteFileRange: (
     device: Device,
     filePath: string,
     offset: number,
     length: number,
     mimeType?: string,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    preview?: boolean
   ) => Promise<Blob>
-  getRemoteFileBlob: (device: Device, filePath: string, mimeType?: string, onProgress?: (p: number) => void, signal?: AbortSignal) => Promise<Blob>
+  getRemoteFileBlob: (
+    device: Device,
+    filePath: string,
+    mimeType?: string,
+    onProgress?: (p: number) => void,
+    signal?: AbortSignal,
+    preview?: boolean
+  ) => Promise<Blob>
   downloadRemoteFile: (device: Device, file: FileItem, onProgress?: (p: number) => void) => Promise<string>
 }
 
@@ -182,6 +203,7 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
   const [expiresAt, setExpiresAt] = useState<number | null>(null)
   const [neverExpire, setNeverExpire] = useState(false)
   const [passwordProtected, setPasswordProtected] = useState(false)
+  const [fileRequests, setFileRequests] = useState<FileRequest[]>([])
   const [allowDownloads, setAllowDownloadsState] = useState(true)
   const [scopedShareName, setScopedShareName] = useState<string | null>(null)
   const [turnActive, setTurnActive] = useState(false)
@@ -403,7 +425,14 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
           ? {
               ...v,
               connectionType: diag.connectionType,
-              iceState: diag.iceState
+              iceState: diag.iceState,
+              iceGatheringState: diag.iceGatheringState,
+              localCandidateType: diag.localCandidateType,
+              remoteCandidateType: diag.remoteCandidateType,
+              transportProtocol: diag.transportProtocol,
+              rttMs: diag.rttMs,
+              connectDurationMs: diag.connectDurationMs,
+              failureCount: diag.failureCount
             }
           : v
       )
@@ -631,6 +660,9 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
           onControlMessage: (peerId, text) => {
             browseProtocolRef.current?.handleControlMessage(peerId, text)
           },
+          onIceGatheringStateChange: (peerId) => {
+            void refreshViewerDiagnostics(peerId)
+          },
           onIceConnectionStateChange: (peerId) => {
             void refreshViewerDiagnostics(peerId)
           },
@@ -655,6 +687,7 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
         const allowDl = options.allowDownloads !== false
         setAllowDownloadsState(allowDl)
         browseProtocol.setAllowDownloads(allowDl)
+        if (options.approveRequests) browseProtocol.onFileRequests(setFileRequests)
         browseProtocol.setActivityCallback((event) => {
           const now = Date.now()
           setLastActivityAt(now)
@@ -1004,10 +1037,18 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
         connectedPeers,
         totalBytesTransferred,
         lastActivityAt: lastActivityAt ? new Date(lastActivityAt).toISOString() : null,
+        reconnectionAttempts: hostReconnectAttemptsRef.current,
         viewers: viewerSessions.map((v) => ({
           idSuffix: v.peerId.slice(-4),
           connectionType: v.connectionType,
           iceState: v.iceState,
+          iceGatheringState: v.iceGatheringState ?? 'unknown',
+          localCandidateType: v.localCandidateType ?? null,
+          remoteCandidateType: v.remoteCandidateType ?? null,
+          transportProtocol: v.transportProtocol ?? null,
+          rttMs: v.rttMs ?? null,
+          connectDurationMs: v.connectDurationMs ?? null,
+          failureCount: v.failureCount ?? 0,
           bytesTransferred: v.bytesTransferred
         }))
       },
@@ -1028,14 +1069,22 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
     turnActive,
     viewerSessions
   ])
-  const joinRoom = useCallback(
-    async (code: string): Promise<void> => {
+  const joinRoomInternal = useCallback(
+    async (code: string, password?: string, forceRelay = false): Promise<void> => {
       cleanupConnections()
       setErrorText(null)
-      setStatusText('Joining room…')
+      setStatusText(forceRelay ? 'Trying secure TURN relay…' : 'Connecting…')
+
+      let handshakeTimer: number | null = null
+      const clearHandshakeTimer = (): void => {
+        if (handshakeTimer !== null) {
+          window.clearTimeout(handshakeTimer)
+          handshakeTimer = null
+        }
+      }
 
       try {
-        const resolved = await resolveJoinInput(signalingUrl, code)
+        const resolved = await resolveJoinInput(signalingUrl, code, password)
         currentKeyRef.current = resolved.mode === 'full' ? resolved.key : null
 
         const iceResult = await fetchIceServersWithStatus(signalingUrl, {
@@ -1057,55 +1106,92 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
         )
         signalingRef.current = signaling
 
-        const peerManager = new PeerManager(signaling, iceResult.iceServers, {
-          onDataChannelReady: (_peerId) => {
-            updatePeerCount()
-            setStatusText('Connected to remote drive!')
-          },
-          onDataChannelClose: (peerId) => {
-            browseProtocolRef.current?.cancelPeerTransfers(peerId)
-            updatePeerCount()
-            setStatusText('Disconnected from host')
-          },
-          onBinaryChunk: (peerId, chunk) => {
-            browseProtocolRef.current?.handleBinaryChunk(peerId, chunk)
-          },
-          onControlMessage: (peerId, text) => {
-            try {
-              const frame = JSON.parse(text) as {
-                t?: string
-                devices?: PublicHostDevice[]
-                deviceId?: string
-                deviceName?: string
-                reason?: string
+        let dcOpened = false
+        let sawHostInfo = false
+        let closedOrLeft = false
+
+        const peerManager = new PeerManager(
+          signaling,
+          iceResult.iceServers,
+          {
+            onDataChannelReady: (_peerId) => {
+              dcOpened = true
+              clearHandshakeTimer()
+              updatePeerCount()
+              setStatusText('Connected to remote drive!')
+            },
+            onDataChannelClose: (peerId) => {
+              browseProtocolRef.current?.cancelPeerTransfers(peerId)
+              updatePeerCount()
+              setStatusText('Disconnected from host')
+            },
+            onBinaryChunk: (peerId, chunk) => {
+              browseProtocolRef.current?.handleBinaryChunk(peerId, chunk)
+            },
+            onControlMessage: (peerId, text) => {
+              try {
+                const frame = JSON.parse(text) as {
+                  t?: string
+                  devices?: PublicHostDevice[]
+                  deviceId?: string
+                  deviceName?: string
+                  reason?: string
+                }
+                if (frame.t === 'host-info' && Array.isArray(frame.devices)) {
+                  sawHostInfo = true
+                  clearHandshakeTimer()
+                  const drives: Device[] = frame.devices.map((drive) => ({
+                    ...drive,
+                    id: `remote_${peerId}_${drive.id}`,
+                    remoteDeviceId: drive.id,
+                    name: `${drive.name} (Remote)`,
+                    source: 'remote',
+                    peerId,
+                    status: 'online',
+                    health: 'Healthy',
+                    rootPath: '/'
+                  }))
+                  setRemoteDevices(drives)
+                  setStatusText(`Online: ${drives.length} remote drive(s) available`)
+                  return
+                }
+                if (frame.t === 'drive-removed' && frame.deviceId) {
+                  setRemoteDevices((prev) => prev.filter((d) => d.remoteDeviceId !== frame.deviceId))
+                  pushToast(frame.reason || `${frame.deviceName || 'Remote drive'} was disconnected.`, 'warning')
+                  return
+                }
+              } catch {
+                // ignore non-JSON or malformed frame
               }
-              if (frame.t === 'host-info' && Array.isArray(frame.devices)) {
-                const drives: Device[] = frame.devices.map((drive) => ({
-                  ...drive,
-                  id: `remote_${peerId}_${drive.id}`,
-                  remoteDeviceId: drive.id,
-                  name: `${drive.name} (Remote)`,
-                  source: 'remote',
-                  peerId,
-                  status: 'online',
-                  health: 'Healthy',
-                  rootPath: '/'
-                }))
-                setRemoteDevices(drives)
-                setStatusText(`Online: ${drives.length} remote drive(s) available`)
-                return
+              void browseProtocolRef.current?.handleControlMessage(peerId, text)
+            },
+            onConnectionStateChange: (peerId, state) => {
+              if (state === 'connected') {
+                void peerManager.getConnectionDiagnostics(peerId).then((diag) => {
+                  if (diag.connectionType === 'relayed') {
+                    setStatusText('Connected through secure relay.')
+                  }
+                })
+              } else if (state === 'failed') {
+                clearHandshakeTimer()
+                if (!dcOpened && !forceRelay && iceResult.turnActive && !closedOrLeft) {
+                  closedOrLeft = true
+                  void joinRoomInternal(code, password, true).catch(() => {})
+                  return
+                }
+                closedOrLeft = true
+                cleanupConnections()
+                setErrorText(
+                  iceResult.turnActive
+                    ? 'Direct P2P and TURN relay both failed. Check both networks and try again.'
+                    : 'Direct peer-to-peer connection failed (free STUN only; no TURN relay configured). Both devices may be behind strict NATs or firewalls.'
+                )
+                setStatusText('Connection failed.')
               }
-              if (frame.t === 'drive-removed' && frame.deviceId) {
-                setRemoteDevices((prev) => prev.filter((d) => d.remoteDeviceId !== frame.deviceId))
-                pushToast(frame.reason || `${frame.deviceName || 'Remote drive'} was disconnected.`, 'warning')
-                return
-              }
-            } catch {
-              // ignore non-JSON or malformed frame
             }
-            void browseProtocolRef.current?.handleControlMessage(peerId, text)
-          }
-        })
+          },
+          forceRelay ? 'relay' : 'all'
+        )
         peerManagerRef.current = peerManager
 
         const browseProtocol = new BrowseProtocol(
@@ -1125,8 +1211,18 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
           if (msg.t === 'signal') {
             await peerManager.handleSignal(msg)
           } else if (msg.t === 'peer-left' && msg.id === 'host') {
+            if (msg.temporary) {
+              setStatusText('Host connection interrupted — waiting for reconnection…')
+              return
+            }
             setStatusText('Host went offline')
             setRemoteDevices([])
+          } else if (msg.t === 'close') {
+            closedOrLeft = true
+            clearHandshakeTimer()
+            browseProtocol.cancelPeerTransfers('host', msg.reason || 'Sharing session ended')
+            cleanupConnections()
+            setStatusText(msg.reason || 'Sharing session ended')
           }
         })
 
@@ -1136,8 +1232,28 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
         setIsOnline(true)
         setRole('viewer')
         setRoomCode(resolved.normalizedCode)
-        setStatusText('Connecting to host…')
+        setStatusText(forceRelay ? 'Connecting via secure relay…' : 'Connecting to host…')
+
+        if (!dcOpened) {
+          handshakeTimer = window.setTimeout(() => {
+            if (sawHostInfo || closedOrLeft || signalingRef.current !== signaling) return
+            if (!forceRelay && iceResult.turnActive) {
+              closedOrLeft = true
+              void joinRoomInternal(code, password, true).catch(() => {})
+              return
+            }
+            closedOrLeft = true
+            cleanupConnections()
+            setErrorText(
+              iceResult.turnActive
+                ? 'Connection timed out: unable to reach host directly or via TURN relay.'
+                : 'Direct P2P connection timed out (free STUN only; no TURN relay configured). Try the same Wi-Fi network or add a TURN provider later.'
+            )
+            setStatusText('Connection failed.')
+          }, 22000)
+        }
       } catch (err: any) {
+        clearHandshakeTimer()
         cleanupConnections()
         const msg = err?.message || 'Could not connect to room'
         setErrorText(msg)
@@ -1146,6 +1262,13 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
       }
     },
     [cleanupConnections, pushToast, signalingUrl, updatePeerCount]
+  )
+
+  const joinRoom = useCallback(
+    async (code: string, password?: string): Promise<void> => {
+      return joinRoomInternal(code, password, false)
+    },
+    [joinRoomInternal]
   )
 
   const leaveRoom = useCallback(() => {
@@ -1169,7 +1292,8 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
       offset: number,
       length: number,
       mimeType = 'application/octet-stream',
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      preview = false
     ): Promise<Blob> => {
       if (!browseProtocolRef.current) {
         throw new Error('Not connected to remote drive')
@@ -1182,7 +1306,8 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
         offset,
         length,
         mimeType,
-        signal
+        signal,
+        preview
       )
     },
     []
@@ -1198,6 +1323,48 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
       }
       const peerId = device.peerId || 'host'
       return browseProtocolRef.current.probeRemoteVideo(peerId, device.remoteDeviceId || device.id, filePath)
+    },
+    []
+  )
+
+  const prepareRemoteVideoPreview = useCallback(
+    async (device: Device, filePath: string) => {
+      if (!browseProtocolRef.current) {
+        throw new Error('Not connected to remote drive')
+      }
+      const peerId = device.peerId || 'host'
+      return browseProtocolRef.current.prepareRemoteVideoPreview(peerId, device.remoteDeviceId || device.id, filePath)
+    },
+    []
+  )
+
+  const getRemotePhotoThumbnail = useCallback(
+    async (device: Device, filePath: string, size: 'sm' | 'md' = 'sm', signal?: AbortSignal): Promise<string | null> => {
+      const cacheKey = `photo:${size}:${device.id}:${filePath}`
+      if (thumbCacheRef.current.has(cacheKey)) {
+        return thumbCacheRef.current.get(cacheKey) ?? null
+      }
+      if (!browseProtocolRef.current) return null
+      let inflight = thumbInflightRef.current.get(cacheKey)
+      if (!inflight) {
+        const peerId = device.peerId || 'host'
+        inflight = browseProtocolRef.current
+          .getRemotePhotoThumbnail(peerId, device.remoteDeviceId || device.id, filePath, size, signal)
+          .then((dataUrl) => {
+            while (thumbCacheRef.current.size >= 250) {
+              const oldest = thumbCacheRef.current.keys().next().value
+              if (!oldest) break
+              thumbCacheRef.current.delete(oldest)
+            }
+            thumbCacheRef.current.set(cacheKey, dataUrl)
+            return dataUrl
+          })
+          .finally(() => {
+            thumbInflightRef.current.delete(cacheKey)
+          })
+        thumbInflightRef.current.set(cacheKey, inflight)
+      }
+      return inflight
     },
     []
   )
@@ -1240,7 +1407,8 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
       filePath: string,
       mimeType = 'application/octet-stream',
       onProgress?: (p: number) => void,
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      preview = false
     ): Promise<Blob> => {
       if (!browseProtocolRef.current) {
         throw new Error('Not connected to remote drive')
@@ -1254,7 +1422,8 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
         (p) => {
           if (onProgress) onProgress(p)
         },
-        signal
+        signal,
+        preview
       )
     },
     []
@@ -1330,6 +1499,8 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
         passwordProtected,
         allowDownloads,
         setAllowDownloads,
+        fileRequests,
+        decideRequest: (peerId, reqId, accept) => browseProtocolRef.current?.decideRequest(peerId, reqId, accept),
         scopedShareName,
         turnActive,
         hostedDriveId,
@@ -1373,7 +1544,9 @@ export function P2PProvider({ children }: { children: ReactNode }): JSX.Element 
         leaveRoom,
         browseRemoteDirectory,
         probeRemoteVideo,
+        prepareRemoteVideoPreview,
         getRemoteVideoThumbnail,
+        getRemotePhotoThumbnail,
         getRemoteFileRange,
         getRemoteFileBlob,
         downloadRemoteFile

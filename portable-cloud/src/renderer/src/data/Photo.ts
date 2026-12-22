@@ -18,13 +18,16 @@ export function filesToPhotos(files: import('./FileItem').FileItem[]): Photo[] {
   const results: Photo[] = []
   const visit = (items: import('./FileItem').FileItem[], parentFolder: string): void => {
     for (const file of items) {
-      if (file.type === 'image' && file.url) {
+      if (file.type === 'image' && file.url && !file.name.startsWith('._')) {
         const rel = parentFolder === '/' ? `/${file.name}` : `${parentFolder}/${file.name}`
+        const isLocal = file.url.startsWith('portable-file://')
+        const ext = file.name.split('.').pop()?.toLowerCase() || ''
+        const needsConvertedPreview = ['heic', 'heif', 'tif', 'tiff'].includes(ext)
         results.push({
           id: file.id,
           name: file.name,
-          url: file.url,
-          thumbnail: file.url,
+          url: isLocal && needsConvertedPreview ? `${file.url}&thumb=md` : file.url,
+          thumbnail: isLocal ? `${file.url}&thumb=sm` : file.url,
           width: 0,
           height: 0,
           size: formatFileSize(file.size),

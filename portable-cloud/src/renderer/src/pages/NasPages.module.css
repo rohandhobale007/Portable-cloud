@@ -1,8 +1,8 @@
 .page {
   display: flex;
   flex-direction: column;
-  gap: 18px;
-  max-width: 1180px;
+  gap: 20px;
+  max-width: 1140px;
   margin: 0 auto;
 }
 
@@ -17,18 +17,19 @@
 .titleBlock {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
 }
 
 .title {
-  font-size: 19px;
-  font-weight: 700;
+  font-size: 21px;
+  font-weight: 600;
   color: var(--text-primary);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
+  line-height: 1.25;
 }
 
 .subtitle {
-  font-size: 12.5px;
+  font-size: 13px;
   color: var(--text-tertiary);
 }
 
@@ -41,13 +42,13 @@
 
 .grid2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 14px;
 }
 
 .grid3 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr));
   gap: 14px;
 }
 
@@ -61,11 +62,36 @@
   background: var(--bg-card);
   border: 1px solid var(--border-primary);
   border-radius: var(--radius-lg);
-  padding: 16px;
+  padding: 18px;
   display: flex;
   flex-direction: column;
   gap: 12px;
   box-shadow: var(--shadow-sm);
+  min-width: 0;
+  transition: border-color var(--transition-fast);
+}
+
+.card:hover {
+  border-color: var(--border-active);
+}
+
+.card summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+
+.card[open] > :not(summary) {
+  margin-top: 12px;
+}
+
+.grid3 label {
+  display: grid;
+  gap: 4px;
+  color: var(--text-secondary);
+}
+
+.card ul {
+  padding-inline-start: 20px;
 }
 
 .cardHeader {
@@ -77,18 +103,21 @@
 
 .cardTitle {
   font-size: 13.5px;
-  font-weight: 600;
+  font-weight: 500;
   color: var(--text-primary);
+  letter-spacing: -0.01em;
   display: flex;
   align-items: center;
   gap: 7px;
 }
 
 .statValue {
-  font-size: 22px;
-  font-weight: 700;
+  font-size: 23px;
+  font-weight: 600;
   color: var(--text-primary);
-  letter-spacing: -0.02em;
+  letter-spacing: -0.025em;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
 }
 
 .statMeta {
@@ -105,38 +134,49 @@
   padding: 0 12px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-primary);
-  background: var(--bg-secondary);
+  background: var(--bg-card);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color var(--transition-fast);
+  box-shadow: var(--shadow-sm);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), transform var(--transition-fast);
 }
 
 .btn:hover:not(:disabled) {
   background: var(--bg-hover);
+  border-color: var(--border-active);
+}
+
+.btn:active:not(:disabled) {
+  transform: scale(0.99);
 }
 
 .btn:disabled {
-  opacity: 0.5;
+  opacity: 0.48;
   cursor: default;
 }
 
 .btnPrimary {
-  background: var(--accent-blue);
-  border-color: var(--accent-blue);
-  color: #ffffff;
+  background: var(--accent-primary);
+  border-color: var(--accent-primary);
+  color: var(--text-inverse);
 }
 
 .btnPrimary:hover:not(:disabled) {
-  filter: brightness(1.06);
-  background: var(--accent-blue);
+  background: var(--accent-primary-hover);
+  border-color: var(--accent-primary-hover);
 }
 
 .btnDanger {
   color: var(--status-red);
-  border-color: rgba(220, 38, 38, 0.3);
-  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(185, 28, 28, 0.25);
+  background: rgba(185, 28, 28, 0.06);
+}
+
+.btnDanger:hover:not(:disabled) {
+  background: rgba(185, 28, 28, 0.12);
+  border-color: rgba(185, 28, 28, 0.4);
 }
 
 .pill {
@@ -146,38 +186,38 @@
   padding: 3px 9px;
   border-radius: 999px;
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 500;
   border: 1px solid var(--border-primary);
   background: var(--bg-secondary);
   color: var(--text-secondary);
 }
 
 .pillGreen {
-  background: rgba(22, 163, 74, 0.12);
-  border-color: rgba(22, 163, 74, 0.3);
+  background: rgba(21, 128, 61, 0.09);
+  border-color: rgba(21, 128, 61, 0.24);
   color: var(--status-green);
 }
 
 .pillAmber {
-  background: rgba(217, 119, 6, 0.12);
-  border-color: rgba(217, 119, 6, 0.3);
+  background: rgba(180, 83, 9, 0.09);
+  border-color: rgba(180, 83, 9, 0.24);
   color: var(--status-amber);
 }
 
 .pillRed {
-  background: rgba(220, 38, 38, 0.12);
-  border-color: rgba(220, 38, 38, 0.3);
+  background: rgba(185, 28, 28, 0.09);
+  border-color: rgba(185, 28, 28, 0.24);
   color: var(--status-red);
 }
 
 .pillBlue {
   background: var(--accent-blue-soft);
-  border-color: rgba(37, 99, 235, 0.3);
+  border-color: rgba(15, 118, 110, 0.25);
   color: var(--accent-blue);
 }
 
 .barTrack {
-  height: 8px;
+  height: 7px;
   width: 100%;
   border-radius: 999px;
   background: var(--bg-tertiary);
@@ -205,32 +245,36 @@
   text-align: left;
   font-size: 11px;
   font-weight: 600;
+  letter-spacing: 0.02em;
   color: var(--text-tertiary);
-  padding: 8px 10px;
+  padding: 9px 10px;
   border-bottom: 1px solid var(--border-primary);
   white-space: nowrap;
 }
 
 .table td {
-  padding: 9px 10px;
+  padding: 10px 10px;
   border-bottom: 1px solid var(--border-secondary);
   color: var(--text-primary);
   vertical-align: middle;
+  overflow-wrap: anywhere;
 }
 
 .input, .select {
-  height: 32px;
-  padding: 0 10px;
+  height: 33px;
+  padding: 0 11px;
   border-radius: var(--radius-md);
   border: 1px solid var(--border-primary);
   background: var(--bg-input);
   color: var(--text-primary);
   font-size: 12.5px;
   outline: none;
+  transition: border-color var(--transition-fast), background-color var(--transition-fast);
 }
 
 .input:focus, .select:focus {
-  border-color: var(--accent-blue);
+  border-color: var(--border-active);
+  background: var(--bg-card);
 }
 
 .noticeBanner {
@@ -238,11 +282,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 11px 14px;
+  padding: 12px 15px;
   border-radius: var(--radius-lg);
-  background: var(--bg-secondary);
+  background: var(--bg-card-subtle);
   border: 1px solid var(--border-primary);
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-secondary);
 }
 
@@ -251,15 +295,16 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 9px 12px;
+  padding: 10px 13px;
   border-radius: var(--radius-md);
-  background: var(--bg-secondary);
+  background: var(--bg-card-subtle);
   border: 1px solid var(--border-secondary);
+  overflow-wrap: anywhere;
 }
 
 .empty {
-  padding: 32px 16px;
+  padding: 36px 16px;
   text-align: center;
   color: var(--text-tertiary);
-  font-size: 12.5px;
+  font-size: 13px;
 }

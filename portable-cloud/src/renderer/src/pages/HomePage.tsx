@@ -131,6 +131,7 @@ function HomePage({ onOpenFiles, onOpenSettings }: HomePageProps): JSX.Element {
   })
   const [customMinutes, setCustomMinutes] = useState('45')
   const [password, setPassword] = useState('')
+  const [approveRequests, setApproveRequests] = useState(false)
   const [allowDownloadsPref, setAllowDownloadsPref] = useState(
     () => localStorage.getItem('portable_cloud_default_allow_downloads') !== 'false'
   )
@@ -209,6 +210,7 @@ function HomePage({ onOpenFiles, onOpenSettings }: HomePageProps): JSX.Element {
         ttlSeconds,
         neverExpire: isNeverExpire,
         password: password.trim() || undefined,
+        approveRequests: approveRequests && allowDownloadsPref,
         allowDownloads: allowDownloadsPref
       })
       setPassword('')
@@ -792,10 +794,11 @@ function HomePage({ onOpenFiles, onOpenSettings }: HomePageProps): JSX.Element {
                 <span className={styles.fieldLabel}>Viewer Permissions</span>
                 <select
                   className={styles.select}
-                  value={allowDownloadsPref ? 'download' : 'preview'}
-                  onChange={(e) => setAllowDownloadsPref(e.target.value === 'download')}
+                  value={allowDownloadsPref ? (approveRequests ? 'request' : 'download') : 'preview'}
+                  onChange={e => { setAllowDownloadsPref(e.target.value !== 'preview'); setApproveRequests(e.target.value === 'request') }}
                 >
                   <option value="download">Read-Only + Download Allowed</option>
+                  <option value="request">Ask me before each full file transfer</option>
                   <option value="preview">Read-Only Preview Only (No Full Downloads)</option>
                 </select>
               </label>

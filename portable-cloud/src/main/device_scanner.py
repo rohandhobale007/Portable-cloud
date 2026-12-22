@@ -17,7 +17,7 @@ def is_removable_or_external_usb(letter, kernel32):
     if drive_type == 3:
         # Query device property descriptor to see if BusType is USB (7)
         h = kernel32.CreateFileW(f"\\\\.\\{letter}:", 0, 3, None, 3, 0, None)
-        if h == -1 or h == 0xFFFFFFFF:
+        if h is None or h == ctypes.c_void_p(-1).value:
             return False, False
         try:
             class StoragePropertyQuery(ctypes.Structure):
@@ -43,7 +43,8 @@ def is_removable_or_external_usb(letter, kernel32):
                 ]
 
             query = StoragePropertyQuery(0, 0, (0,))
-            desc = StorageDeviceDescriptor()
+            # The descriptor contains variable-length vendor and product strings.
+            buffer = ctypes.create_string_buffer(4096)
             ret = wintypes.DWORD()
             IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400
             ok = kernel32.DeviceIoControl(
@@ -51,12 +52,13 @@ def is_removable_or_external_usb(letter, kernel32):
                 IOCTL_STORAGE_QUERY_PROPERTY,
                 ctypes.byref(query),
                 ctypes.sizeof(query),
-                ctypes.byref(desc),
-                ctypes.sizeof(desc),
+                buffer,
+                ctypes.sizeof(buffer),
                 ctypes.byref(ret),
                 None,
             )
-            if ok:
+            if ok and ret.value >= ctypes.sizeof(StorageDeviceDescriptor):
+                desc = StorageDeviceDescriptor.from_buffer(buffer)
                 # BusType 7 is BusTypeUsb. RemovableMedia is True if removable.
                 # Exclude internal NVMe (17), SATA (11), ATA (3), SCSI (1)
                 is_usb = desc.BusType == 7
@@ -71,6 +73,11 @@ def is_removable_or_external_usb(letter, kernel32):
 
 def windows_drives():
     kernel32 = ctypes.windll.kernel32
+    # Windows handles are pointer-sized, including on 64-bit Python.
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     drive_mask = kernel32.GetLogicalDrives()
     get_volume_info = kernel32.GetVolumeInformationW
     system_drive = os.environ.get("SystemDrive", "C:").upper()

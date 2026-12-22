@@ -43,7 +43,7 @@ function fmtDuration(sec?: number): string {
 
 function findVideos(items: FileItem[], folder = '/'): VideoEntry[] {
   return items.flatMap((file) => [
-    ...(file.type === 'video' && file.url
+    ...(file.type === 'video' && file.url && !file.name.startsWith('._')
       ? [
           {
             id: file.id,
@@ -154,7 +154,7 @@ function DesktopVideoThumbCard({
 
 function VideosPage(): JSX.Element {
   const { activeDevice, isLoadingFiles } = useDevices()
-  const { getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, getRemoteVideoThumbnail, downloadRemoteFile, pushToast } = useP2P()
+  const { getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, prepareRemoteVideoPreview, getRemoteVideoThumbnail, downloadRemoteFile, pushToast } = useP2P()
   const { isIntegrationEnabled } = useNas()
 
   const allVideos = useMemo(() => findVideos(activeDevice?.files ?? []), [activeDevice?.files])
@@ -172,6 +172,7 @@ function VideosPage(): JSX.Element {
   const [loadingProgress, setLoadingProgress] = useState<number | null>(null)
   const [preparingLabel, setPreparingLabel] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
+  const [forcePreview, setForcePreview] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [downloading, setDownloading] = useState(false)
   const localThumbCacheRef = useRef<Map<string, string | null>>(new Map())
@@ -215,7 +216,7 @@ function VideosPage(): JSX.Element {
       localThumbCacheRef.current.set(video.path, dataUrl)
       return dataUrl
     }
-  }, [activeDevice, getRemoteVideoThumbnail, thumbsEnabled])
+  }, [activeDevice?.id, getRemoteVideoThumbnail, thumbsEnabled])
 
   const fetchMeta = useMemo(() => {
     return async (video: VideoEntry): Promise<VideoMetaBadge | null> => {
@@ -228,7 +229,7 @@ function VideosPage(): JSX.Element {
       localMetaCacheRef.current.set(video.path, badge)
       return badge
     }
-  }, [activeDevice])
+  }, [activeDevice?.id])
 
   const handleDownloadActive = async (): Promise<void> => {
     if (!active || !activeDevice || !isRemote || downloading) return
@@ -272,11 +273,21 @@ function VideosPage(): JSX.Element {
         const probe = await (window.deviceApi.probeVideo ? window.deviceApi.probeVideo(active.path).catch(() => null) : Promise.resolve(null))
         if (abortCtrl.signal.aborted) return
         const support = checkBrowserVideoSupport(active.name, probe)
-        setPreparingLabel(null)
-        if (!support.supported) {
-          setErrorMsg(support.reason || UNSUPPORTED_VIDEO_MESSAGE)
+        if (!support.supported || forcePreview) {
+          setPreparingLabel('Converting preview for browser playback…')
+          const preview = await window.deviceApi.getVideoPreview?.(active.path).catch(() => null)
+          if (abortCtrl.signal.aborted) return
+          setPreparingLabel(null)
+          if (preview?.ready && preview.previewUrl) {
+            setForcePreview(true)
+            setStreamMode('local')
+            setVideoSrcUrl(preview.previewUrl)
+            return
+          }
+          setErrorMsg(preview?.error || support.reason || UNSUPPORTED_VIDEO_MESSAGE)
           return
         }
+        setPreparingLabel(null)
         setStreamMode('local')
         setVideoSrcUrl(active.url)
         return
@@ -285,20 +296,32 @@ function VideosPage(): JSX.Element {
       const probe = await probeRemoteVideo(activeDevice, active.path).catch(() => null)
       if (abortCtrl.signal.aborted) return
       const support = checkBrowserVideoSupport(active.name, probe)
-      if (!support.supported) {
-        setPreparingLabel(null)
-        setErrorMsg(support.reason || UNSUPPORTED_VIDEO_MESSAGE)
-        return
+      let playbackMime = support.playbackMimeType
+      let targetSize = active.rawSize
+      let usePreview = false
+
+      if (!support.supported || forcePreview) {
+        setPreparingLabel('Preparing compatible preview on host…')
+        const preview = await prepareRemoteVideoPreview(activeDevice, active.path).catch(() => null)
+        if (abortCtrl.signal.aborted) return
+        if (!preview?.ready || !preview.previewSize) {
+          setPreparingLabel(null)
+          setErrorMsg(preview?.error || support.reason || UNSUPPORTED_VIDEO_MESSAGE)
+          return
+        }
+        setForcePreview(true)
+        playbackMime = 'video/mp4'
+        targetSize = preview.previewSize
+        usePreview = true
       }
 
-      const playbackMime = support.playbackMimeType
       setPreparingLabel('Starting progressive P2P stream…')
       const stream = await openLoopbackRangeStream({
-        fileName: active.name,
+        fileName: usePreview ? `${active.name}.preview.mp4` : active.name,
         mimeType: playbackMime,
-        totalSize: active.rawSize,
+        totalSize: targetSize,
         fetchRange: (offset, length, sig) =>
-          getRemoteFileRange(activeDevice, active.path, offset, length, playbackMime, sig)
+          getRemoteFileRange(activeDevice, active.path, offset, length, playbackMime, sig, usePreview)
       })
       if (abortCtrl.signal.aborted) {
         stream?.cleanup()
@@ -322,7 +345,8 @@ function VideosPage(): JSX.Element {
         (p) => {
           if (!abortCtrl.signal.aborted) setLoadingProgress(p)
         },
-        abortCtrl.signal
+        abortCtrl.signal,
+        usePreview
       )
       if (!abortCtrl.signal.aborted) {
         objectUrl = URL.createObjectURL(blob)
@@ -346,7 +370,7 @@ function VideosPage(): JSX.Element {
         URL.revokeObjectURL(objectUrl)
       }
     }
-  }, [active?.id, isRemote, activeDevice, reloadKey, getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo])
+  }, [active?.id, isRemote, activeDevice?.id, reloadKey, forcePreview, getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, prepareRemoteVideoPreview])
 
   return (
     <div>
@@ -418,7 +442,10 @@ function VideosPage(): JSX.Element {
             video={video}
             fetchThumbnail={fetchThumbnail}
             fetchMeta={fetchMeta}
-            onSelect={() => setActive(video)}
+            onSelect={() => {
+              setForcePreview(false)
+              setActive(video)
+            }}
           />
         ))}
       </div>
@@ -530,7 +557,15 @@ function VideosPage(): JSX.Element {
                   fileName={active.name}
                   fileSize={active.size}
                   streamMode={streamMode}
-                  onCodecError={(msg) => setErrorMsg(msg)}
+                  onCodecError={(msg) => {
+                    if (!forcePreview) {
+                      setForcePreview(true)
+                      setVideoSrcUrl(null)
+                      setReloadKey((k) => k + 1)
+                    } else {
+                      setErrorMsg(msg)
+                    }
+                  }}
                   onNetworkError={(msg) => setErrorMsg(msg)}
                   onRetry={() => setReloadKey((k) => k + 1)}
                   onDownload={isRemote ? () => void handleDownloadActive() : undefined}

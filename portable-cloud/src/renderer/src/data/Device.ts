@@ -3,6 +3,9 @@ export interface Device {
   name: string
   type: 'usb' | 'ssd' | 'hdd'
   status: 'online' | 'offline'
+  totalBytes?: number
+  usedBytes?: number
+  freeBytes?: number
   capacity: string
   used: string
   freeCapacity?: string

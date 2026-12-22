@@ -1,12 +1,14 @@
 import { useState } from 'react'
-import { Network, Copy, Check, Activity, ShieldCheck, Globe, Wifi } from 'lucide-react'
+import { Network, Copy, Check, Activity, ShieldCheck, Globe, Wifi, AlertTriangle } from 'lucide-react'
 import { useP2P } from '../p2p/useP2P'
+import { validateCrossNetworkReadiness } from '../p2p/config'
 import styles from './NasPages.module.css'
 
 export default function NetworkCenterPage(): JSX.Element {
   const {
     isOnline,
     signalingUrl,
+    publicViewerUrl,
     configValidation,
     signalingStatus,
     turnActive,
@@ -15,6 +17,8 @@ export default function NetworkCenterPage(): JSX.Element {
     errorText,
     exportSanitizedDiagnostics
   } = useP2P()
+
+  const readiness = validateCrossNetworkReadiness(signalingUrl, publicViewerUrl, turnActive)
 
   const [latencyMs, setLatencyMs] = useState<number | null>(null)
   const [probing, setProbing] = useState(false)
@@ -99,6 +103,17 @@ export default function NetworkCenterPage(): JSX.Element {
         </div>
       </section>
 
+      {!readiness.ready && (
+        <div className={styles.noticeBanner} style={{ borderColor: 'rgba(245,158,11,0.4)' }}>
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <AlertTriangle size={14} color="#f59e0b" />
+            <span>
+              <strong>Cross-Network Readiness:</strong> {readiness.warnings[0]}
+            </span>
+          </span>
+        </div>
+      )}
+
       {errorText && (
         <div className={styles.noticeBanner} style={{ borderColor: 'rgba(220,38,38,0.35)' }}>
           <span><strong>Last Connection Error:</strong> {errorText}</span>
@@ -119,11 +134,22 @@ export default function NetworkCenterPage(): JSX.Element {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
               {viewerSessions.map((v) => (
                 <div key={v.peerId} className={styles.listRow}>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
-                    {v.connectionType === 'relayed' ? <Globe size={13} /> : <Wifi size={13} />}
-                    <strong>Viewer #{v.peerId.slice(-6)}</strong>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12.5 }}>
+                      {v.connectionType === 'relayed' ? <Globe size={13} /> : <Wifi size={13} />}
+                      <strong>Viewer #{v.peerId.slice(-6)}</strong>
+                    </span>
+                    <span className={styles.statMeta}>
+                      Local: {v.localCandidateType || 'pending'} · Remote: {v.remoteCandidateType || 'pending'}
+                      {v.transportProtocol ? ` (${v.transportProtocol.toUpperCase()})` : ''}
+                      {typeof v.rttMs === 'number' ? ` · RTT ${v.rttMs} ms` : ''}
+                      {typeof v.connectDurationMs === 'number' ? ` · Setup ${v.connectDurationMs} ms` : ''}
+                    </span>
+                  </div>
+                  <span className={styles.statMeta}>
+                    ICE: {v.iceState} · Gather: {v.iceGatheringState || 'unknown'} · {v.connectionType}
+                    {v.failureCount ? ` · Failures: ${v.failureCount}` : ''}
                   </span>
-                  <span className={styles.statMeta}>ICE: {v.iceState} · {v.connectionType}</span>
                 </div>
               ))}
             </div>

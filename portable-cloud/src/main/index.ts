@@ -1,13 +1,15 @@
 import { app, shell, BrowserWindow, ipcMain, protocol, net, dialog } from 'electron'
 import { networkInterfaces } from 'os'
-import { readdir, stat, realpath, readFile, writeFile, mkdir } from 'fs/promises'
+import { open, constants, copyFile, readdir, stat, realpath, readFile, writeFile, mkdir } from 'fs/promises'
 import { createServer, type Server as HttpServer } from 'http'
 import { randomBytes } from 'crypto'
 import { Readable } from 'stream'
 import { existsSync, readFileSync, readdirSync, statfsSync, writeFileSync, createReadStream } from 'fs'
 import { basename, extname, join, relative, resolve, isAbsolute } from 'path'
 import { pathToFileURL } from 'url'
-import { execFileSync } from 'child_process'
+import { execFile } from 'child_process'
+import { promisify } from 'util'
+const execFileAsync = promisify(execFile)
 import * as yauzl from 'yauzl'
 import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import icon from '../../resources/icon.png?asset'
@@ -18,18 +20,24 @@ import {
   hostProbeVideo,
   hostProbeAudio,
   hostGetVideoThumbnail,
+  hostGetOrCreateVideoPreview,
+  hostGetPhotoThumbnailPath,
+  hostGetPhotoThumbnail,
   hostCreateFolder,
   hostRenamePath,
   hostDeletePaths,
   hostCopyOrMovePaths,
   hostFindDuplicates,
-  hostGetSystemMetrics
+  hostGetSystemMetrics,
+  cancelMediaJobsForRoot
 } from './host-service'
-import { LocalBackupService } from './backup-service'
+import { LocalBackupService, type BackupProgressEvent } from './backup-service'
 import { viewerInitSave, viewerWriteChunk, viewerConfigureSave, viewerFinalizeSave, viewerCancelSave, viewerOpenDownloaded } from './viewer-sink'
 
 protocol.registerSchemesAsPrivileged([{ scheme: 'portable-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true } }])
 let knownMountedPaths: string[] = []
+const progressiveScans = new Map<number, AbortController>()
+let nextProgressiveScanId = 1
 
 async function getVerifiedMountedPath(targetPath: string): Promise<string | null> {
   if (!targetPath || !isAbsolute(targetPath) || /[\x00-\x1f\x7f]/.test(targetPath)) return null
@@ -61,6 +69,9 @@ interface ScannedDevice {
   name: string
   type: 'usb' | 'ssd' | 'hdd'
   status: 'online' | 'offline'
+  totalBytes?: number
+  usedBytes?: number
+  freeBytes?: number
   capacity: string
   used: string
   freeCapacity: string
@@ -128,16 +139,18 @@ interface MountedRoot {
   filesystem?: string
 }
 
-function getMountedRoots(): MountedRoot[] {
+async function getMountedRoots(): Promise<MountedRoot[]> {
   const scriptPath = app.isPackaged
     ? join(process.resourcesPath, 'device_scanner.py')
     : join(app.getAppPath(), 'src', 'main', 'device_scanner.py')
   const pythonLaunchers = process.platform === 'win32'
-    ? [{ command: 'python.exe', args: [scriptPath] }, { command: 'py.exe', args: ['-3', scriptPath] }]
+    ? app.isPackaged
+      ? [{ command: join(process.resourcesPath, 'python', 'python.exe'), args: ['-I', scriptPath] }]
+      : [{ command: 'python.exe', args: [scriptPath] }, { command: 'py.exe', args: ['-3', scriptPath] }]
     : [{ command: 'python3', args: [scriptPath] }, { command: 'python', args: [scriptPath] }]
   for (const launcher of pythonLaunchers) {
     try {
-      const output = execFileSync(launcher.command, launcher.args, { encoding: 'utf8', timeout: 8000, windowsHide: true })
+      const { stdout: output } = await execFileAsync(launcher.command, launcher.args, { encoding: 'utf8', timeout: 8000, windowsHide: true })
       const result = JSON.parse(output) as MountedRoot[]
       if (Array.isArray(result)) return result.filter((device) => device.path && device.name)
     } catch { /* try another Python launcher or use the native scanner below */ }
@@ -145,11 +158,11 @@ function getMountedRoots(): MountedRoot[] {
   return getMountedRootsNative()
 }
 
-function getMountedRootsNative(): MountedRoot[] {
+async function getMountedRootsNative(): Promise<MountedRoot[]> {
   if (process.platform === 'win32') {
     const systemDrive = (process.env.SystemDrive || 'C:').toLowerCase()
     try {
-      const output = execFileSync('powershell.exe', ['-NoProfile', '-Command', '[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 2 } | Select-Object Name,VolumeLabel,DriveType | ConvertTo-Json -Compress'], { encoding: 'utf8', timeout: 8000 })
+      const { stdout: output } = await execFileAsync('powershell.exe', ['-NoProfile', '-Command', '[System.IO.DriveInfo]::GetDrives() | Where-Object { $_.IsReady -and $_.DriveType -eq 2 } | Select-Object Name,VolumeLabel,DriveType | ConvertTo-Json -Compress'], { encoding: 'utf8', timeout: 8000, windowsHide: true })
       const values: { Name: string; VolumeLabel?: string; DriveType: number }[] = JSON.parse(output || '[]')
       return (Array.isArray(values) ? values : [values])
         .filter((drive) => /^[A-Z]:\\$/i.test(drive.Name) && drive.Name.slice(0, 2).toLowerCase() !== systemDrive && drive.DriveType === 2 && existsSync(drive.Name))
@@ -192,7 +205,7 @@ async function scanDevice(
   let total = 0
   const classify = (filename: string): ScannedFile['type'] => {
     const ext = extname(filename).toLowerCase()
-    if (['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.tif', '.tiff', '.svg'].includes(ext)) return 'image'
+    if (['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif', '.avif', '.tif', '.tiff', '.svg'].includes(ext)) return 'image'
     if (['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.mpeg'].includes(ext)) return 'video'
     if (['.mp3', '.wav', '.aac', '.flac', '.ogg', '.m4a'].includes(ext)) return 'audio'
     if (['.zip', '.rar', '.7z', '.tar', '.gz'].includes(ext)) return 'archive'
@@ -205,7 +218,17 @@ async function scanDevice(
     let entries
     try { entries = await readdir(dir, { withFileTypes: true }) } catch { return [] }
     const files: ScannedFile[] = []
-    const safeEntries = entries.filter((entry) => !entry.name.startsWith('$') && entry.name !== 'System Volume Information' && entry.name !== 'node_modules' && !entry.isSymbolicLink())
+    const safeEntries = entries.filter(
+      (entry) =>
+        !entry.name.startsWith('$') &&
+        !entry.name.startsWith('._') &&
+        entry.name !== '.Spotlight-V100' &&
+        entry.name !== '.Trashes' &&
+        entry.name !== '.fseventsd' &&
+        entry.name !== 'System Volume Information' &&
+        entry.name !== 'node_modules' &&
+        !entry.isSymbolicLink()
+    )
     const nodes: { name: string; directory: boolean; path: string; size: number; modified: Date }[] = []
     for (let offset = 0; offset < safeEntries.length && total < 15000; offset += 8) {
       const batch = safeEntries.slice(offset, offset + 8)
@@ -243,6 +266,7 @@ async function scanDevice(
       name,
       type: options.type ?? 'usb',
       status: 'online',
+      totalBytes: capacity, usedBytes: used, freeBytes: free,
       capacity: format(capacity),
       used: format(used),
       freeCapacity: format(free),
@@ -262,7 +286,7 @@ async function scanDevice(
 }
 
 async function scanDevices(): Promise<ScannedDevice[]> {
-  const roots = getMountedRoots().sort((a, b) => Number(Boolean(b.removable)) - Number(Boolean(a.removable)))
+  const roots = (await getMountedRoots()).sort((a, b) => Number(Boolean(b.removable)) - Number(Boolean(a.removable)))
   const customRoots = loadCustomRoots()
   const mountedSet = new Set(roots.map((r) => resolve(r.path).toLowerCase()))
 
@@ -311,7 +335,13 @@ async function scanDevices(): Promise<ScannedDevice[]> {
   }
 
   const allDevices = [...driveDevices, ...folderDevices]
-  knownMountedPaths = allDevices.filter((d) => d.status === 'online').map((d) => d.rootPath)
+  const nextMounted = allDevices.filter((d) => d.status === 'online').map((d) => d.rootPath)
+  for (const prevRoot of knownMountedPaths) {
+    if (!nextMounted.includes(prevRoot)) {
+      cancelMediaJobsForRoot(prevRoot)
+    }
+  }
+  knownMountedPaths = nextMounted
   return allDevices
 }
 
@@ -323,6 +353,53 @@ async function scanDeviceFiles(rootPath: string): Promise<ScannedFile[]> {
     customFolder: Boolean(custom)
   })
   return device?.files ?? []
+}
+
+async function scanDeviceFilesProgressively(
+  rootPath: string,
+  emit: (payload: { scanId: number; parentPath: string; items: unknown[]; done?: boolean; error?: string }) => void,
+  signal: AbortSignal,
+  scanId: number
+): Promise<void> {
+  const root = await getVerifiedMountedPath(rootPath)
+  if (!root) throw new Error('Storage device is unavailable')
+
+  const pending: string[] = [root]
+  let running = 0
+  let finished = false
+  let firstError: unknown = null
+
+  const pump = async (): Promise<void> => {
+    while (!signal.aborted) {
+      const parentPath = pending.shift()
+      if (!parentPath) return
+      running += 1
+      try {
+        const items = await hostListDirectory(parentPath, knownMountedPaths, root)
+        if (signal.aborted) return
+        // Local renderer consumers expect a portable-file URL for media previews.
+        // Keep the absolute path in `path` for IPC validation, but expose only the
+        // controlled local scheme to the browser.
+        const rendererItems = items.map((item) => item.type === 'folder'
+          ? item
+          : { ...item, url: `portable-file://local/?path=${encodeURIComponent(item.path)}` })
+        emit({ scanId, parentPath, items: rendererItems })
+        for (const item of items) {
+          if (item.type === 'folder') pending.push(item.path)
+        }
+      } catch (error) {
+        firstError ??= error
+      } finally {
+        running -= 1
+      }
+    }
+  }
+
+  await Promise.all([pump(), pump()])
+  while (running > 0) await new Promise((resolvePromise) => setTimeout(resolvePromise, 10))
+  finished = true
+  if (!signal.aborted && finished) emit({ scanId, parentPath: root, items: [], done: true })
+  if (firstError && !signal.aborted) throw firstError
 }
 
 function readWordDocument(filePath: string): Promise<string> {
@@ -363,7 +440,7 @@ function createWindow(): void {
     frame: false,
     titleBarStyle: 'hidden',
     autoHideMenuBar: true,
-    ...(process.platform === 'linux' ? { icon } : {}),
+    icon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       contextIsolation: true,
@@ -377,9 +454,11 @@ function createWindow(): void {
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
+    if (/^https?:\/\//i.test(details.url)) void shell.openExternal(details.url)
     return { action: 'deny' }
   })
+
+  mainWindow.webContents.on('will-navigate', event => event.preventDefault())
 
   // Window control IPC handlers
   ipcMain.on('window-minimize', () => {
@@ -409,7 +488,38 @@ function createWindow(): void {
 
 // This method will be called when Electron has finished
 // initialization and is ready to create browser windows.
-app.whenReady().then(() => {
+const primaryInstance = app.requestSingleInstanceLock()
+if (!primaryInstance) app.quit()
+app.on('second-instance', () => {
+  const window = BrowserWindow.getAllWindows()[0]
+  if (window?.isMinimized()) window.restore()
+  window?.focus()
+})
+app.whenReady().then(async () => {
+  if (!primaryInstance) return
+  ipcMain.handle('files:preview-text', async (_event, path: string) => {
+    const verified = await getVerifiedMountedPath(path)
+    if (!verified) throw new Error('File unavailable')
+    const file = await open(verified, 'r')
+    try {
+      const info = await file.stat()
+      const svg = extname(verified).toLowerCase() === '.svg'
+      if (!info.isFile() || (svg && info.size > 2 * 1024 * 1024)) throw new Error('Preview unavailable')
+      const buffer = Buffer.alloc(Math.min(info.size, svg ? info.size : 300000))
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+      return buffer.toString('utf8', 0, bytesRead)
+    } finally {
+      await file.close()
+    }
+  })
+  ipcMain.handle('files:save-copy', async (_event, path: string) => {
+    const source = await getVerifiedMountedPath(path)
+    if (!source || !(await stat(source)).isFile()) throw new Error('File unavailable')
+    const target = await dialog.showSaveDialog({ title: 'Save a copy', defaultPath: join(app.getPath('downloads'), basename(source)) })
+    if (target.canceled || !target.filePath) return false
+    await copyFile(source, target.filePath, constants.COPYFILE_EXCL)
+    return true
+  })
   ipcMain.handle('files:read-word', async (_event, requestedPath: string) => {
     if (typeof requestedPath !== 'string') throw new Error('Invalid document path')
     const filePath = await getVerifiedMountedPath(requestedPath)
@@ -426,42 +536,77 @@ app.whenReady().then(() => {
     if (ext === '.wav') return 'audio/wav'
     if (ext === '.ogg') return 'audio/ogg'
     if (ext === '.m4a') return 'audio/mp4'
+    if (ext === '.flac') return 'audio/flac'
+    if (ext === '.aac') return 'audio/aac'
     if (ext === '.png') return 'image/png'
     if (ext === '.jpg' || ext === '.jpeg') return 'image/jpeg'
     if (ext === '.webp') return 'image/webp'
     if (ext === '.gif') return 'image/gif'
+    if (ext === '.heic') return 'image/heic'
+    if (ext === '.heif') return 'image/heif'
+    if (ext === '.avif') return 'image/avif'
+    if (ext === '.tif' || ext === '.tiff') return 'image/tiff'
+    if (ext === '.bmp') return 'image/bmp'
+    if (ext === '.svg') return 'image/svg+xml'
     if (ext === '.pdf') return 'application/pdf'
     return 'application/octet-stream'
   }
 
   protocol.handle('portable-file', async (request) => {
-    const target = new URL(request.url).searchParams.get('path')
+    const parsedUrl = new URL(request.url)
+    const target = parsedUrl.searchParams.get('path')
     if (!target) return new Response('Not found', { status: 404 })
     const safeTarget = await getVerifiedMountedPath(target)
     if (!safeTarget) return new Response('Not found', { status: 404 })
-    const mimeType = getLocalMimeType(safeTarget)
+
+    const thumbMode = parsedUrl.searchParams.get('thumb')
+    if (thumbMode === 'sm' || thumbMode === 'md') {
+      const localThumbDir = join(app.getPath('userData'), 'thumb-cache')
+      const thumbPath = await hostGetPhotoThumbnailPath(safeTarget, knownMountedPaths, localThumbDir, thumbMode).catch(() => null)
+      if (thumbPath) {
+        const res = await net.fetch(pathToFileURL(thumbPath).href)
+        const headers = new Headers(res.headers)
+        headers.set('Content-Type', 'image/jpeg')
+        headers.set('Cache-Control', 'private, max-age=3600')
+        return new Response(res.body, { status: res.status, headers })
+      }
+    }
+
+    let servePath = safeTarget
+    let mimeType = getLocalMimeType(safeTarget)
+    if (parsedUrl.searchParams.get('preview') === '1') {
+      const localPreviewDir = join(app.getPath('userData'), 'video-preview-cache')
+      const preview = await hostGetOrCreateVideoPreview(safeTarget, knownMountedPaths, localPreviewDir).catch(() => null)
+      if (preview?.previewPath) {
+        servePath = preview.previewPath
+        mimeType = 'video/mp4'
+      } else {
+        return new Response(preview?.error || 'Preview unavailable', { status: 415 })
+      }
+    }
+
     const rangeHeader = request.headers.get('range')
     if (!rangeHeader) {
-      return net.fetch(pathToFileURL(safeTarget).href)
+      return net.fetch(pathToFileURL(servePath).href)
     }
     try {
-      const info = await stat(safeTarget)
+      const info = await stat(servePath)
       const total = info.size
       const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim())
-      if (!match || total === 0) {
+      if (!match || (!match[1] && !match[2]) || total === 0) {
         return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } })
       }
       let start = 0
       let end = Math.min(total - 1, 2 * 1024 * 1024 - 1)
       if (match[1]) {
-        start = Math.min(total - 1, Number(match[1]))
+        start = Number(match[1])
         end = match[2] ? Math.min(total - 1, Number(match[2])) : Math.min(total - 1, start + 2 * 1024 * 1024 - 1)
       } else if (match[2]) {
         const suffix = Math.min(total, Number(match[2]))
         start = Math.max(0, total - suffix)
         end = total - 1
       }
-      if (start > end || start < 0) {
+      if (!Number.isSafeInteger(start) || start >= total || start > end || start < 0) {
         return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } })
       }
       const len = end - start + 1
@@ -476,7 +621,7 @@ app.whenReady().then(() => {
           }
         })
       }
-      const nodeStream = createReadStream(safeTarget, { start, end })
+      const nodeStream = createReadStream(servePath, { start, end })
       const webStream = Readable.toWeb(nodeStream) as ReadableStream
       return new Response(webStream, {
         status: 206,
@@ -488,7 +633,7 @@ app.whenReady().then(() => {
         }
       })
     } catch {
-      return net.fetch(pathToFileURL(safeTarget).href)
+      return net.fetch(pathToFileURL(servePath).href)
     }
   })
   ipcMain.handle('devices:scan', scanDevices)
@@ -528,6 +673,35 @@ app.whenReady().then(() => {
     return Array.from(new Set(scored.map((s) => s.ip)))
   })
   ipcMain.handle('devices:files', (_event, rootPath: string) => scanDeviceFiles(rootPath))
+  ipcMain.handle('devices:files-start', async (event, rootPath: string) => {
+    if (typeof rootPath !== 'string') throw new Error('Invalid storage path')
+    const scanId = nextProgressiveScanId++
+    const controller = new AbortController()
+    progressiveScans.set(scanId, controller)
+    void scanDeviceFilesProgressively(
+      rootPath,
+      (payload) => {
+        if (!event.sender.isDestroyed()) event.sender.send('devices:files-progress', payload)
+      },
+      controller.signal,
+      scanId
+    ).catch((error) => {
+      if (!event.sender.isDestroyed() && !controller.signal.aborted) {
+        event.sender.send('devices:files-progress', {
+          scanId,
+          parentPath: rootPath,
+          items: [],
+          error: error instanceof Error ? error.message : 'Directory scan failed'
+        })
+      }
+    }).finally(() => progressiveScans.delete(scanId))
+    return scanId
+  })
+  ipcMain.handle('devices:files-cancel', (_event, scanId: number) => {
+    if (!Number.isSafeInteger(scanId)) return
+    progressiveScans.get(scanId)?.abort()
+    progressiveScans.delete(scanId)
+  })
   ipcMain.handle('storage:add-folder', async () => {
     const win = BrowserWindow.getFocusedWindow() || BrowserWindow.getAllWindows()[0]
     const result = win
@@ -563,6 +737,7 @@ app.whenReady().then(() => {
   })
 
   const thumbCacheDir = join(app.getPath('userData'), 'thumb-cache')
+  const videoPreviewCacheDir = join(app.getPath('userData'), 'video-preview-cache')
   const snapshotsPath = join(app.getPath('userData'), 'storage-snapshots.json')
   const backupService = new LocalBackupService(app.getPath('userData'))
   let activeDupController: AbortController | null = null
@@ -585,6 +760,26 @@ app.whenReady().then(() => {
     const safePath = await getVerifiedMountedPath(requestedPath)
     if (!safePath) return null
     return hostGetVideoThumbnail(safePath, knownMountedPaths, thumbCacheDir)
+  })
+  ipcMain.handle('files:video-preview', async (_event, requestedPath: string) => {
+    if (typeof requestedPath !== 'string') return { ffmpegAvailable: true, ready: false, error: 'Invalid path' }
+    const safePath = await getVerifiedMountedPath(requestedPath)
+    if (!safePath) return { ffmpegAvailable: true, ready: false, error: 'Path not accessible' }
+    const res = await hostGetOrCreateVideoPreview(safePath, knownMountedPaths, videoPreviewCacheDir)
+    return {
+      ffmpegAvailable: res.ffmpegAvailable,
+      ready: Boolean(res.previewPath),
+      previewUrl: res.previewPath ? `portable-file://local/?path=${encodeURIComponent(safePath)}&preview=1` : undefined,
+      previewSize: res.previewSize,
+      cached: res.cached,
+      error: res.error
+    }
+  })
+  ipcMain.handle('files:photo-thumbnail', async (_event, requestedPath: string, size: 'sm' | 'md' = 'sm') => {
+    if (typeof requestedPath !== 'string') return null
+    const safePath = await getVerifiedMountedPath(requestedPath)
+    if (!safePath) return null
+    return hostGetPhotoThumbnail(safePath, knownMountedPaths, thumbCacheDir, size).catch(() => null)
   })
   ipcMain.handle('files:mkdir', async (_event, parentDir: string, folderName: string) => {
     return hostCreateFolder(parentDir, folderName, knownMountedPaths)
@@ -669,16 +864,45 @@ app.whenReady().then(() => {
   })
 
   // Backup Center IPC
+  const sendBackupProgress = (event: BackupProgressEvent): void => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.webContents.isDestroyed()) win.webContents.send('backup:progress', event)
+    }
+  }
+  let checkingSchedule = false
+  let quitting = false
+  let drained = false
+  const checkSchedule = async (): Promise<void> => {
+    if (checkingSchedule || quitting) return
+    checkingSchedule = true
+    try {
+      await backupService.runDue(async () => (await scanDevices())
+        .filter(device => device.status === 'online').map(device => device.rootPath), sendBackupProgress)
+    } catch (err) {
+      console.error('Backup schedule check failed', err instanceof Error ? err.name : 'Error')
+    } finally {
+      checkingSchedule = false
+    }
+  }
+  const recovered = backupService.recoverInterrupted()
+  const timer = setInterval(() => { void recovered.then(checkSchedule).catch(() => {}) }, 60_000)
+  void recovered.then(checkSchedule).catch(() => console.error('Backup history could not be opened'))
+  app.on('before-quit', event => {
+    if (drained) return
+    event.preventDefault()
+    if (quitting) return
+    quitting = true
+    clearInterval(timer)
+    void backupService.stop().finally(() => { drained = true; app.quit() })
+  })
+  ipcMain.handle('backup:health', () => backupService.destinationHealth())
   ipcMain.handle('backup:list', () => backupService.listState())
   ipcMain.handle('backup:create', (_event, input) => backupService.createJob(input, knownMountedPaths))
   ipcMain.handle('backup:delete', (_event, jobId: string) => backupService.deleteJob(jobId))
   ipcMain.handle('backup:cancel', (_event, jobId: string) => backupService.cancelJob(jobId))
-  ipcMain.handle('backup:run', async (event, jobId: string) => {
-    return backupService.runJob(jobId, knownMountedPaths, (progress) => {
-      if (!event.sender.isDestroyed()) {
-        event.sender.send('backup:progress', progress)
-      }
-    })
+  ipcMain.handle('backup:run', async (_event, jobId: string) => {
+    await recovered
+    return backupService.runJob(jobId, knownMountedPaths, sendBackupProgress)
   })
   ipcMain.handle('backup:list-files', (_event, backupDir: string) => backupService.listBackupFiles(backupDir))
   ipcMain.handle('backup:restore', (_event, params) => backupService.restoreFiles(params))
@@ -687,10 +911,20 @@ app.whenReady().then(() => {
   ipcMain.handle('host:list-directory', async (_event, dirPath: string, allowedRoot?: string) => {
     return hostListDirectory(dirPath, knownMountedPaths, allowedRoot)
   })
-  ipcMain.handle('host:read-chunk', async (_event, filePath: string, offset: number, length: number, allowedRoot?: string) => {
+  ipcMain.handle('host:read-chunk', async (_event, filePath: string, offset: number, length: number, allowedRoot?: string, usePreview?: boolean) => {
+    if (usePreview) {
+      const preview = await hostGetOrCreateVideoPreview(filePath, knownMountedPaths, videoPreviewCacheDir, allowedRoot)
+      if (!preview.previewPath) throw new Error(preview.error || 'Preview unavailable')
+      return hostReadFileChunk(preview.previewPath, offset, length, [videoPreviewCacheDir], videoPreviewCacheDir)
+    }
     return hostReadFileChunk(filePath, offset, length, knownMountedPaths, allowedRoot)
   })
-  ipcMain.handle('host:file-meta', async (_event, filePath: string, allowedRoot?: string, offset?: number, length?: number) => {
+  ipcMain.handle('host:file-meta', async (_event, filePath: string, allowedRoot?: string, offset?: number, length?: number, usePreview?: boolean) => {
+    if (usePreview) {
+      const preview = await hostGetOrCreateVideoPreview(filePath, knownMountedPaths, videoPreviewCacheDir, allowedRoot)
+      if (!preview.previewPath) throw new Error(preview.error || 'Preview unavailable')
+      return hostGetFileMeta(preview.previewPath, [videoPreviewCacheDir], videoPreviewCacheDir, offset, length)
+    }
     return hostGetFileMeta(filePath, knownMountedPaths, allowedRoot, offset, length)
   })
   ipcMain.handle('host:video-probe', async (_event, filePath: string, allowedRoot?: string) => {
@@ -698,6 +932,20 @@ app.whenReady().then(() => {
   })
   ipcMain.handle('host:video-thumbnail', async (_event, filePath: string, allowedRoot?: string) => {
     return hostGetVideoThumbnail(filePath, knownMountedPaths, thumbCacheDir, allowedRoot)
+  })
+  ipcMain.handle('host:video-preview', async (_event, filePath: string, allowedRoot?: string) => {
+    const res = await hostGetOrCreateVideoPreview(filePath, knownMountedPaths, videoPreviewCacheDir, allowedRoot)
+    return {
+      ffmpegAvailable: res.ffmpegAvailable,
+      ready: Boolean(res.previewPath),
+      previewSize: res.previewSize,
+      mimeType: res.mimeType,
+      cached: res.cached,
+      error: res.error
+    }
+  })
+  ipcMain.handle('host:photo-thumbnail', async (_event, filePath: string, allowedRoot?: string, size: 'sm' | 'md' = 'sm') => {
+    return hostGetPhotoThumbnail(filePath, knownMountedPaths, thumbCacheDir, size, allowedRoot)
   })
 
   // Authenticated 127.0.0.1 loopback HTTP 206 range proxy for progressive remote P2P video/audio streaming
@@ -738,7 +986,7 @@ app.whenReady().then(() => {
               return
             }
             if (match[1]) {
-              start = Math.min(total - 1, Number(match[1]))
+              start = Number(match[1])
               const requestedEnd = match[2] ? Math.min(total - 1, Number(match[2])) : Math.min(total - 1, start + 1024 * 1024 - 1)
               end = Math.min(requestedEnd, Math.min(total - 1, start + 2 * 1024 * 1024 - 1))
             } else if (match[2]) {
@@ -746,7 +994,7 @@ app.whenReady().then(() => {
               start = Math.max(0, total - suffix)
               end = total - 1
             }
-            if (start > end || start < 0) {
+            if (!Number.isSafeInteger(start) || start >= total || start > end || start < 0) {
               res.writeHead(416, { 'Content-Range': `bytes */${total}` })
               res.end()
               return
@@ -893,7 +1141,7 @@ app.whenReady().then(() => {
     await viewerOpenDownloaded(filePath)
   })
   // Set app user model id for windows
-  electronApp.setAppUserModelId('com.portablecloud.app')
+  electronApp.setAppUserModelId('com.portablecloud.desktop')
 
   // Default open or close DevTools by F12 in development
   // and ignore CommandOrControl + R in production.

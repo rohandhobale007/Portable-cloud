@@ -13,6 +13,11 @@ declare global {
       }[]>
       checkMounts?: () => Promise<{ changed: boolean }>
       scanFiles: (rootPath: string) => Promise<import('../renderer/src/data/FileItem').FileItem[]>
+      startProgressiveScan?: (rootPath: string) => Promise<number>
+      cancelProgressiveScan?: (scanId: number) => Promise<void>
+      onProgressiveScan?: (handler: (payload: { scanId: number; parentPath: string; items: import('../renderer/src/data/FileItem').FileItem[]; done?: boolean; error?: string }) => void) => () => void
+      saveLocalCopy: (path: string) => Promise<boolean>
+      previewText: (path: string) => Promise<string>
       readWord: (path: string) => Promise<string>
       addStorageFolder: () => Promise<{ added: boolean; path?: string; devices: unknown[] }>
       removeStorageFolder: (rootPath: string) => Promise<unknown[]>
@@ -24,6 +29,8 @@ declare global {
         ffprobeAvailable: boolean; title?: string; artist?: string; album?: string; durationSec?: number; codec?: string; bitrateBps?: number; error?: string
       } | null>
       getVideoThumbnail?: (path: string) => Promise<{ mimeType: string; dataBase64: string; cached: boolean } | null>
+      getVideoPreview?: (path: string) => Promise<{ ffmpegAvailable: boolean; ready: boolean; previewUrl?: string; previewSize?: number; cached?: boolean; error?: string }>
+      getPhotoThumbnail?: (path: string, size?: 'sm' | 'md') => Promise<{ mimeType: string; dataBase64: string; cached: boolean } | null>
       mkdirLocal?: (parentDir: string, folderName: string) => Promise<{ path: string; name: string }>
       renameLocal?: (targetPath: string, newName: string) => Promise<{ path: string; name: string }>
       deleteLocal?: (targetPaths: string[]) => Promise<{ deletedCount: number }>
@@ -41,6 +48,7 @@ declare global {
       findDuplicates: (rootPath: string) => Promise<{ groups: Array<{ sha256: string; size: number; wastedBytes: number; files: Array<{ path: string; relativePath: string; name: string; modified: string }> }>; cancelled: boolean; totalFilesScanned: number }>
       cancelDuplicates: () => Promise<void>
       onDuplicateProgress: (handler: (p: { pct: number; checkedFiles: number; totalCandidates: number }) => void) => () => void
+      backupHealth: () => Promise<Array<{name: string; available: boolean; failed: boolean}>>
       listBackups: () => Promise<{ jobs: any[]; history: any[] }>
       createBackupJob: (input: { name: string; sourceDir: string; destDir: string; schedule: 'manual' | 'hourly' | 'daily'; includePatterns?: string[]; excludePatterns?: string[] }) => Promise<any>
       deleteBackupJob: (jobId: string) => Promise<void>
@@ -52,12 +60,14 @@ declare global {
     }
     p2pApi: {
       hostListDirectory: (dirPath: string, allowedRoot?: string) => Promise<import('../renderer/src/data/FileItem').FileItem[]>
-      hostReadChunk: (filePath: string, offset: number, length: number, allowedRoot?: string) => Promise<{ dataBase64: string; bytesRead: number }>
-      hostFileMeta: (filePath: string, allowedRoot?: string, offset?: number, length?: number) => Promise<{ size: number; totalSize: number; offset: number; modified: string; name: string; sha256: string }>
+      hostReadChunk: (filePath: string, offset: number, length: number, allowedRoot?: string, usePreview?: boolean) => Promise<{ dataBase64: string; bytesRead: number }>
+      hostFileMeta: (filePath: string, allowedRoot?: string, offset?: number, length?: number, usePreview?: boolean) => Promise<{ size: number; totalSize: number; offset: number; modified: string; name: string; sha256: string }>
       hostVideoProbe?: (filePath: string, allowedRoot?: string) => Promise<{
-        ffprobeAvailable: boolean; container?: string; videoCodec?: string; videoProfile?: string; audioCodec?: string; durationSec?: number; width?: number; height?: number; error?: string
+        ffprobeAvailable: boolean; container?: string; videoCodec?: string; videoProfile?: string; audioCodec?: string; pixFmt?: string; durationSec?: number; width?: number; height?: number; error?: string
       }>
       hostVideoThumbnail?: (filePath: string, allowedRoot?: string) => Promise<{ mimeType: 'image/jpeg'; dataBase64: string; cached: boolean } | null>
+      hostVideoPreview?: (filePath: string, allowedRoot?: string) => Promise<{ ffmpegAvailable: boolean; ready: boolean; previewSize?: number; mimeType?: 'video/mp4'; cached?: boolean; error?: string }>
+      hostPhotoThumbnail?: (filePath: string, allowedRoot?: string, size?: 'sm' | 'md') => Promise<{ mimeType: 'image/jpeg'; dataBase64: string; cached: boolean } | null>
       openStreamProxyUrl?: (mimeType: string, totalSize: number, fileName: string) => Promise<{ streamId: string; url: string }>
       closeStreamProxy?: (streamId: string) => Promise<void>
       onStreamRangeRequest?: (handler: (req: { reqId: string; streamId: string; start: number; end: number }) => void) => () => void

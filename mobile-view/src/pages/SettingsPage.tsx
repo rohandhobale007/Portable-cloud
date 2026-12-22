@@ -26,6 +26,13 @@ function SettingsPage(): ReactElement {
     connectionStage,
     connectionType,
     iceState,
+    iceGatheringState,
+    localCandidateType,
+    remoteCandidateType,
+    transportProtocol,
+    rttMs,
+    connectDurationMs,
+    failureCount,
     dataChannelState,
     recoveryAttempt,
     lastTransferSpeedBps,
@@ -287,8 +294,21 @@ function SettingsPage(): ReactElement {
                 <strong>Connection Stage:</strong> {connectionStage.replace(/_/g, ' ')}
               </div>
               <div>
-                <strong>ICE / DataChannel:</strong> {iceState} / {dataChannelState}
+                <strong>ICE / Gather / DataChannel:</strong> {iceState} / {iceGatheringState} / {dataChannelState}
               </div>
+              {(localCandidateType || remoteCandidateType) && (
+                <div>
+                  <strong>Selected Candidate Pair:</strong> {localCandidateType || '?'} ↔ {remoteCandidateType || '?'}
+                  {transportProtocol ? ` (${transportProtocol.toUpperCase()})` : ''}
+                  {typeof rttMs === 'number' ? ` · RTT ${rttMs} ms` : ''}
+                  {typeof connectDurationMs === 'number' ? ` · Setup ${connectDurationMs} ms` : ''}
+                </div>
+              )}
+              {failureCount > 0 && (
+                <div>
+                  <strong>Connection Failures:</strong> {failureCount}
+                </div>
+              )}
               {recoveryAttempt > 0 && (
                 <div>
                   <strong>Recovery Attempts:</strong> {recoveryAttempt}

@@ -4,6 +4,7 @@ export interface VideoProbeInfo {
   videoCodec?: string
   videoProfile?: string
   audioCodec?: string
+  pixFmt?: string
   durationSec?: number
   width?: number
   height?: number
@@ -81,7 +82,29 @@ function isKnownUnsupportedVideoCodec(codec?: string): boolean {
 function isKnownUnsupportedAudioCodec(codec?: string): boolean {
   if (!codec) return false
   const c = codec.toLowerCase()
-  return ['dts', 'truehd', 'mlp', 'wmav2', 'pcm_s24le', 'pcm_s32le'].includes(c)
+  return [
+    'dts',
+    'truehd',
+    'mlp',
+    'wmav2',
+    'pcm_u8',
+    'pcm_s16le',
+    'pcm_s16be',
+    'pcm_s24le',
+    'pcm_s24be',
+    'pcm_s32le',
+    'pcm_f32le',
+    'twos',
+    'sowt',
+    'alaw',
+    'mulaw'
+  ].includes(c)
+}
+
+function isUnsupportedPixelFormat(pixFmt?: string): boolean {
+  if (!pixFmt) return false
+  const p = pixFmt.toLowerCase()
+  return /(?:10le|10be|12le|12be|422|444)/.test(p)
 }
 
 export function checkBrowserVideoSupport(
@@ -107,7 +130,7 @@ export function checkBrowserVideoSupport(
     }
   }
 
-  if (isKnownUnsupportedVideoCodec(vCodec) || isKnownUnsupportedAudioCodec(aCodec)) {
+  if (isKnownUnsupportedVideoCodec(vCodec) || isKnownUnsupportedAudioCodec(aCodec) || isUnsupportedPixelFormat(probe?.pixFmt)) {
     return {
       supported: false,
       mimeType: containerMime,

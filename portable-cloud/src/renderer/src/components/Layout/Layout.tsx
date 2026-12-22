@@ -4,8 +4,9 @@ import { X, Play, Pause, SkipBack, SkipForward, Music } from 'lucide-react'
 import TitleBar from './TitleBar'
 import Sidebar, { Page } from './Sidebar'
 import GlobalSearchModal from './GlobalSearchModal'
+import RoleSelectPage, { type AppRole } from '../../pages/RoleSelectPage'
 import DashboardPage from '../../pages/DashboardPage'
-import ActivityPage from '../../pages/ActivityPage'
+import UserConnectPage from '../../pages/UserConnectPage'
 import HomePage from '../../pages/HomePage'
 import FilesPage from '../../pages/FilesPage'
 import PhotosPage from '../../pages/PhotosPage'
@@ -15,19 +16,17 @@ import DocumentsPage from '../../pages/DocumentsPage'
 import DownloadsPage from '../../pages/DownloadsPage'
 import DrivesPage from '../../pages/DrivesPage'
 import StorageAnalyticsPage from '../../pages/StorageAnalyticsPage'
-import BackupCenterPage from '../../pages/BackupCenterPage'
 import DevicesPage from '../../pages/DevicesPage'
-import SharingHistoryPage from '../../pages/SharingHistoryPage'
-import AppsPage from '../../pages/AppsPage'
-import NetworkCenterPage from '../../pages/NetworkCenterPage'
-import SystemMonitorPage from '../../pages/SystemMonitorPage'
 import SettingsPage from '../../pages/SettingsPage'
 import EmptyState from '../../pages/EmptyState'
 import FileViewer from '../FileViewer/FileViewer'
 import { useDevices } from '../../context/useDevices'
 import { useP2P } from '../../p2p/useP2P'
 import { useNas } from '../../context/NasContext'
+import { extractRoomCodeInput } from '../../p2p/room-code'
 import styles from './Layout.module.css'
+
+const APP_ROLE_KEY = 'portable_cloud_app_role'
 
 const pageVariants = {
   initial: { opacity: 0, y: 6 },
@@ -36,16 +35,26 @@ const pageVariants = {
 }
 
 const REQUIRES_DRIVE: Set<Page> = new Set(['files', 'photos', 'videos', 'music', 'documents'])
+const USER_PAGES: Set<Page> = new Set(['user-connect', 'files', 'photos', 'videos', 'music', 'documents', 'downloads', 'settings'])
 
 function Layout(): JSX.Element {
-  const [activePage, setActivePage] = useState<Page>('dashboard')
+  const [appRole, setAppRole] = useState<AppRole | null>(() => {
+    const rawHash = typeof window !== 'undefined' ? window.location.hash || window.location.search : ''
+    if (rawHash && extractRoomCodeInput(rawHash)) {
+      return 'user'
+    }
+    const saved = localStorage.getItem(APP_ROLE_KEY)
+    return saved === 'hoster' || saved === 'user' ? saved : null
+  })
+  const [folderTarget, setFolderTarget] = useState<{ deviceId: string; folders: string[] } | null>(null)
+  const [activePage, setActivePage] = useState<Page>(() => (appRole === 'user' ? 'user-connect' : 'dashboard'))
   const [sidebarCollapsed, setSidebarCollapsed] = useState(
     () => localStorage.getItem('portable_cloud_sidebar_collapsed') === '1'
   )
   const [searchOpen, setSearchOpen] = useState(false)
 
-  const { hasOnlineDevices, refreshDevices } = useDevices()
-  const { toasts, dismissToast } = useP2P()
+  const { hasOnlineDevices, devices, activeDevice, setActiveDevice, refreshDevices } = useDevices()
+  const { isOnline, role, remoteDevices, goOffline, leaveRoom, toasts, dismissToast, fileRequests, decideRequest } = useP2P()
   const {
     openedFileModal,
     setOpenedFileModal,
@@ -55,6 +64,41 @@ function Layout(): JSX.Element {
     playNextTrack,
     playPrevTrack
   } = useNas()
+
+  const handleSelectRole = (nextRole: AppRole): void => {
+    localStorage.setItem(APP_ROLE_KEY, nextRole)
+    setAppRole(nextRole)
+    setActivePage(nextRole === 'user' ? 'user-connect' : 'dashboard')
+  }
+
+  const handleSwitchRole = (): void => {
+    if (isOnline) {
+      if (role === 'host') void goOffline()
+      else leaveRoom()
+    }
+    const nextRole: AppRole = appRole === 'hoster' ? 'user' : 'hoster'
+    localStorage.setItem(APP_ROLE_KEY, nextRole)
+    setAppRole(nextRole)
+    setActivePage(nextRole === 'user' ? 'user-connect' : 'dashboard')
+  }
+
+  useEffect(() => {
+    if (activePage !== 'files') setFolderTarget(null)
+  }, [activePage])
+
+  // Auto-select remote drive and show All Files when User connects
+  useEffect(() => {
+    if (appRole !== 'user') return
+    if (isOnline && role === 'viewer' && remoteDevices.length > 0) {
+      if (!activeDevice || activeDevice.source !== 'remote') {
+        const firstRemote = devices.find((d) => d.source === 'remote')
+        if (firstRemote) setActiveDevice(firstRemote)
+      }
+      if (activePage === 'user-connect') {
+        setActivePage('files')
+      }
+    }
+  }, [appRole, isOnline, role, remoteDevices.length, activeDevice, devices, setActiveDevice, activePage])
 
   const toggleCollapsed = (): void => {
     setSidebarCollapsed((prev) => {
@@ -81,16 +125,31 @@ function Layout(): JSX.Element {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [refreshDevices, searchOpen, openedFileModal, setOpenedFileModal])
 
+  if (!appRole) {
+    return <RoleSelectPage onSelectRole={handleSelectRole} />
+  }
+
+  const effectivePage: Page =
+    appRole === 'user' && !USER_PAGES.has(activePage)
+      ? 'user-connect'
+      : activePage
+
+  const hasAccessToFiles = appRole === 'user' ? remoteDevices.length > 0 : hasOnlineDevices
+
   const renderPage = (): JSX.Element => {
-    if (REQUIRES_DRIVE.has(activePage) && !hasOnlineDevices) {
-      return <EmptyState onGoToSettings={() => setActivePage('drives')} />
+    if (REQUIRES_DRIVE.has(effectivePage) && !hasAccessToFiles) {
+      return appRole === 'user' ? (
+        <UserConnectPage />
+      ) : (
+        <EmptyState onGoToSettings={() => setActivePage('drives')} />
+      )
     }
 
-    switch (activePage) {
+    switch (effectivePage) {
       case 'dashboard':
         return <DashboardPage onNavigate={setActivePage} />
-      case 'activity':
-        return <ActivityPage />
+      case 'user-connect':
+        return <UserConnectPage />
       case 'sharing':
         return (
           <HomePage
@@ -99,7 +158,7 @@ function Layout(): JSX.Element {
           />
         )
       case 'files':
-        return <FilesPage />
+        return <FilesPage initialFolder={folderTarget} />
       case 'photos':
         return <PhotosPage />
       case 'videos':
@@ -114,39 +173,43 @@ function Layout(): JSX.Element {
         return <DrivesPage />
       case 'analytics':
         return <StorageAnalyticsPage />
-      case 'backup':
-        return <BackupCenterPage />
       case 'devices':
         return <DevicesPage />
-      case 'history':
-        return <SharingHistoryPage />
-      case 'apps':
-        return <AppsPage onNavigate={setActivePage} />
-      case 'network':
-        return <NetworkCenterPage />
-      case 'monitor':
-        return <SystemMonitorPage />
       case 'settings':
-        return <SettingsPage />
+        return <SettingsPage appRole={appRole} onSwitchRole={handleSwitchRole} />
       default:
-        return <DashboardPage onNavigate={setActivePage} />
+        return appRole === 'user' ? <UserConnectPage /> : <DashboardPage onNavigate={setActivePage} />
     }
   }
 
   return (
     <div className={styles.layout}>
-      <TitleBar onOpenSearch={() => setSearchOpen(true)} onNavigate={setActivePage} />
+      <TitleBar
+        appRole={appRole}
+        onOpenSearch={() => setSearchOpen(true)}
+        onNavigate={setActivePage}
+        onSwitchRole={handleSwitchRole}
+      />
       <div className={styles.body}>
         <Sidebar
-          activePage={activePage}
+          appRole={appRole}
+          activePage={effectivePage}
           collapsed={sidebarCollapsed}
           onToggleCollapsed={toggleCollapsed}
           onPageChange={setActivePage}
+          onSwitchRole={handleSwitchRole}
         />
         <main className={styles.content}>
+          {appRole === 'hoster' && fileRequests.map((request) => (
+            <section className={styles.fileRequest} key={request.peerId} aria-label="File request">
+              <div><strong>Viewer {request.peerId.slice(-6)} requests a file</strong><p>{request.path}</p></div>
+              <button onClick={() => decideRequest(request.peerId, request.reqId, false)}>Decline</button>
+              <button onClick={() => decideRequest(request.peerId, request.reqId, true)}>Allow once</button>
+            </section>
+          ))}
           <AnimatePresence mode="wait">
             <motion.div
-              key={REQUIRES_DRIVE.has(activePage) && !hasOnlineDevices ? 'empty' : activePage}
+              key={REQUIRES_DRIVE.has(effectivePage) && !hasAccessToFiles ? 'empty' : effectivePage}
               className={styles.pageWrapper}
               variants={pageVariants}
               initial="initial"
@@ -158,7 +221,7 @@ function Layout(): JSX.Element {
             </motion.div>
           </AnimatePresence>
 
-          {currentTrack && activePage !== 'music' && (
+          {currentTrack && effectivePage !== 'music' && (
             <div
               style={{
                 display: 'flex',
@@ -203,6 +266,10 @@ function Layout(): JSX.Element {
       </div>
 
       <GlobalSearchModal
+        onOpenFolder={(entry) => {
+          setFolderTarget({ deviceId: entry.deviceId, folders: entry.relativePath.split('/').filter(Boolean) })
+          setActivePage('files')
+        }}
         isOpen={searchOpen}
         onClose={() => setSearchOpen(false)}
         onNavigate={setActivePage}

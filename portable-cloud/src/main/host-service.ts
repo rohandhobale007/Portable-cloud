@@ -1,5 +1,5 @@
-import { open, stat, readdir, realpath, mkdir, readFile, writeFile, rename, unlink, rm, cp } from 'fs/promises'
-import { createReadStream } from 'fs'
+import { lstat, open, stat, readdir, realpath, mkdir, readFile, writeFile, rename, unlink, rm, cp } from 'fs/promises'
+import { createReadStream, existsSync } from 'fs'
 import { createHash, randomBytes } from 'crypto'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -7,6 +7,12 @@ import { cpus, totalmem, freemem, uptime } from 'os'
 import { isAbsolute, relative, resolve, extname, basename, join, dirname } from 'path'
 
 const execFileAsync = promisify(execFile)
+const MEDIA_CACHE_VERSION = 'media-cache-v2'
+
+function mediaTool(name: 'ffmpeg' | 'ffprobe'): string {
+  const bundled = process.resourcesPath && join(process.resourcesPath, 'media-tools', name + '.exe')
+  return bundled && existsSync(bundled) ? bundled : name
+}
 
 export interface HostFileItem {
   id: string
@@ -19,9 +25,9 @@ export interface HostFileItem {
   children?: HostFileItem[]
 }
 
-function classifyFile(filename: string): HostFileItem['type'] {
+export function classifyFile(filename: string): HostFileItem['type'] {
   const ext = extname(filename).toLowerCase()
-  if (['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.tif', '.tiff', '.svg'].includes(ext)) return 'image'
+  if (['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.heic', '.heif', '.avif', '.tif', '.tiff', '.svg'].includes(ext)) return 'image'
   if (['.mp4', '.mov', '.mkv', '.avi', '.webm', '.m4v', '.mpeg'].includes(ext)) return 'video'
   if (['.mp3', '.wav', '.aac', '.flac', '.ogg', '.m4a'].includes(ext)) return 'audio'
   if (['.zip', '.rar', '.7z', '.tar', '.gz'].includes(ext)) return 'archive'
@@ -126,7 +132,15 @@ export async function hostListDirectory(
   const entries = await readdir(safeDir, { withFileTypes: true })
 
   const safeEntries = entries.filter(
-    (e) => !e.name.startsWith('$') && e.name !== 'System Volume Information' && e.name !== 'node_modules' && !e.isSymbolicLink()
+    (e) =>
+      !e.name.startsWith('$') &&
+      !e.name.startsWith('._') &&
+      e.name !== '.Spotlight-V100' &&
+      e.name !== '.Trashes' &&
+      e.name !== '.fseventsd' &&
+      e.name !== 'System Volume Information' &&
+      e.name !== 'node_modules' &&
+      !e.isSymbolicLink()
   )
 
   const items: HostFileItem[] = []
@@ -239,10 +253,20 @@ export interface HostVideoProbeResult {
   videoCodec?: string
   videoProfile?: string
   audioCodec?: string
+  pixFmt?: string
   durationSec?: number
   width?: number
   height?: number
   fps?: number
+  error?: string
+}
+
+export interface HostVideoPreviewResult {
+  ffmpegAvailable: boolean
+  previewPath?: string
+  previewSize?: number
+  mimeType?: 'video/mp4'
+  cached?: boolean
   error?: string
 }
 
@@ -349,7 +373,7 @@ export async function hostProbeVideo(
   return withMediaSlot(async () => {
     try {
       const { stdout } = await execFileAsync(
-        'ffprobe',
+        mediaTool('ffprobe'),
         [
           '-v',
           'quiet',
@@ -367,6 +391,7 @@ export async function hostProbeVideo(
           codec_type?: string
           codec_name?: string
           profile?: string
+          pix_fmt?: string
           width?: number
           height?: number
           avg_frame_rate?: string
@@ -383,6 +408,7 @@ export async function hostProbeVideo(
         videoCodec: vStream?.codec_name?.toLowerCase() || undefined,
         videoProfile: vStream?.profile || undefined,
         audioCodec: aStream?.codec_name?.toLowerCase() || undefined,
+        pixFmt: vStream?.pix_fmt || undefined,
         durationSec: Number.isFinite(parsedDuration) && parsedDuration > 0 ? parsedDuration : undefined,
         width: typeof vStream?.width === 'number' ? vStream.width : undefined,
         height: typeof vStream?.height === 'number' ? vStream.height : undefined,
@@ -432,7 +458,7 @@ export async function hostProbeAudio(
   return withMediaSlot(async () => {
     try {
       const { stdout } = await execFileAsync(
-        'ffprobe',
+        mediaTool('ffprobe'),
         ['-v', 'quiet', '-print_format', 'json', '-show_format', '-show_streams', safeFile],
         { timeout: 6000, maxBuffer: 256 * 1024, windowsHide: true }
       )
@@ -480,7 +506,7 @@ export async function hostProbeAudio(
 async function runFfmpegFrameExtract(safeFile: string, outTmpPath: string, seekSec: number): Promise<boolean> {
   try {
     await execFileAsync(
-      'ffmpeg',
+      mediaTool('ffmpeg'),
       [
         '-y',
         '-ss',
@@ -571,6 +597,358 @@ export async function hostGetVideoThumbnail(
   })
 }
 
+const inflightPreviewJobs = new Map<string, Promise<HostVideoPreviewResult>>()
+const inflightPhotoThumbs = new Map<string, Promise<string | null>>()
+const activeMediaControllers = new Map<string, AbortController>()
+const cleanedTempDirs = new Set<string>()
+
+export function cancelMediaJobsForRoot(rootPath: string): void {
+  const normRoot = rootPath.replace(/[\\/]+$/, '').toLowerCase()
+  for (const [key, controller] of activeMediaControllers.entries()) {
+    const normKey = key.toLowerCase()
+    if (normKey === normRoot || normKey.startsWith(`${normRoot}\\`) || normKey.startsWith(`${normRoot}/`)) {
+      controller.abort()
+      activeMediaControllers.delete(key)
+    }
+  }
+}
+
+async function cleanupAbandonedMediaTempsOnce(cacheDir: string): Promise<void> {
+  if (cleanedTempDirs.has(cacheDir)) return
+  cleanedTempDirs.add(cacheDir)
+  await cleanupAbandonedMediaTemps(cacheDir)
+}
+
+async function pruneFileCacheBySuffix(cacheDir: string, suffix: string, maxFiles: number, maxBytes: number): Promise<void> {
+  try {
+    const names = await readdir(cacheDir)
+    const matched = names.filter((n) => n.endsWith(suffix))
+    const entries = await Promise.all(
+      matched.map(async (name) => {
+        const full = join(cacheDir, name)
+        try {
+          const st = await stat(full)
+          return { full, mtimeMs: st.mtimeMs, size: st.size }
+        } catch {
+          return { full, mtimeMs: 0, size: 0 }
+        }
+      })
+    )
+    entries.sort((a, b) => a.mtimeMs - b.mtimeMs)
+    let totalBytes = entries.reduce((sum, entry) => sum + entry.size, 0)
+    const toRemove: typeof entries = []
+    for (const entry of entries) {
+      if (entries.length - toRemove.length <= maxFiles && totalBytes <= maxBytes) break
+      toRemove.push(entry)
+      totalBytes -= entry.size
+    }
+    await Promise.all(toRemove.map((entry) => unlink(entry.full).catch(() => {})))
+  } catch {
+    // ignore
+  }
+}
+
+async function cleanupAbandonedMediaTemps(cacheDir: string): Promise<void> {
+  try {
+    const cutoff = Date.now() - 60 * 60 * 1000
+    const names = await readdir(cacheDir)
+    await Promise.all(names.filter((name) => name.includes('.tmp.')).map(async (name) => {
+      const full = join(cacheDir, name)
+      const info = await stat(full).catch(() => null)
+      if (info?.isFile() && info.mtimeMs < cutoff) await unlink(full).catch(() => {})
+    }))
+  } catch {
+    // Cache cleanup is best effort and must never block media loading.
+  }
+}
+
+export async function hostGetOrCreateVideoPreview(
+  filePath: string,
+  knownMountedPaths: string[],
+  previewCacheDir: string,
+  allowedRoot?: string
+): Promise<HostVideoPreviewResult> {
+  const safeFile = await validateSafePath(filePath, knownMountedPaths, allowedRoot)
+  const s = await stat(safeFile)
+  if (!s.isFile() || s.size <= 0) {
+    return { ffmpegAvailable: true, error: 'Source video file is empty or invalid' }
+  }
+
+  const cacheKey = createHash('sha256')
+    .update(`${MEDIA_CACHE_VERSION}:vpreview:${safeFile}:${s.size}:${Math.floor(s.mtimeMs)}`)
+    .digest('hex')
+  const cachedPath = join(previewCacheDir, `${cacheKey}.preview.mp4`)
+
+  try {
+    const existing = await stat(cachedPath)
+    if (existing.isFile() && existing.size > 0) {
+      return {
+        ffmpegAvailable: true,
+        previewPath: cachedPath,
+        previewSize: existing.size,
+        mimeType: 'video/mp4',
+        cached: true
+      }
+    }
+  } catch {
+    // Cache miss
+  }
+
+  await mkdir(previewCacheDir, { recursive: true })
+  await cleanupAbandonedMediaTempsOnce(previewCacheDir)
+
+  const inflight = inflightPreviewJobs.get(cacheKey)
+  if (inflight) return inflight
+
+  const job = withMediaSlot(async (): Promise<HostVideoPreviewResult> => {
+    try {
+      const existingAfterWait = await stat(cachedPath)
+      if (existingAfterWait.isFile() && existingAfterWait.size > 0) {
+        return {
+          ffmpegAvailable: true,
+          previewPath: cachedPath,
+          previewSize: existingAfterWait.size,
+          mimeType: 'video/mp4',
+          cached: true
+        }
+      }
+    } catch {
+      // Proceed to transcode
+    }
+
+    const controller = new AbortController()
+    const jobKey = `${safeFile}#${cacheKey}`
+    activeMediaControllers.set(jobKey, controller)
+    const tmpPath = join(previewCacheDir, `${cacheKey}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.mp4`)
+    try {
+      // Fast-path: if video stream is already H.264 8-bit 4:2:0 (e.g. .mov/.mkv with PCM audio),
+      // remux video without re-encoding and only transcode audio to AAC if needed.
+      const probe = await hostProbeVideo(safeFile, knownMountedPaths, allowedRoot, previewCacheDir).catch(() => null)
+      const isCompatibleH264 =
+        probe?.videoCodec === 'h264' &&
+        (!probe.pixFmt || probe.pixFmt === 'yuv420p' || probe.pixFmt === 'yuvj420p')
+
+      let produced = false
+      if (isCompatibleH264) {
+        const audioArgs =
+          !probe?.audioCodec
+            ? []
+            : probe.audioCodec === 'aac'
+              ? ['-c:a', 'copy']
+              : ['-c:a', 'aac', '-b:a', '128k', '-ac', '2']
+        try {
+          await execFileAsync(
+            mediaTool('ffmpeg'),
+            [
+              '-y',
+              '-i',
+              safeFile,
+              '-map',
+              '0:v:0',
+              '-map',
+              '0:a:0?',
+              '-c:v',
+              'copy',
+              ...audioArgs,
+              '-movflags',
+              '+faststart',
+              '-f',
+              'mp4',
+              tmpPath
+            ],
+            { timeout: 180000, maxBuffer: 1024 * 1024, windowsHide: true, signal: controller.signal }
+          )
+          const remuxInfo = await stat(tmpPath).catch(() => null)
+          if (remuxInfo?.isFile() && remuxInfo.size > 0) {
+            produced = true
+          }
+        } catch (remuxErr: unknown) {
+          if ((remuxErr as { name?: string })?.name === 'AbortError') throw remuxErr
+          await unlink(tmpPath).catch(() => {})
+        }
+      }
+
+      if (!produced) {
+        await execFileAsync(
+          mediaTool('ffmpeg'),
+          [
+            '-y',
+            '-i',
+            safeFile,
+            '-map',
+            '0:v:0',
+            '-map',
+            '0:a:0?',
+            '-c:v',
+            'libx264',
+            '-preset',
+            'veryfast',
+            '-crf',
+            '24',
+            '-pix_fmt',
+            'yuv420p',
+            '-vf',
+            "scale='min(1280,iw)':-2",
+            '-c:a',
+            'aac',
+            '-b:a',
+            '128k',
+            '-ac',
+            '2',
+            '-movflags',
+            '+faststart',
+            '-f',
+            'mp4',
+            tmpPath
+          ],
+          { timeout: 600000, maxBuffer: 1024 * 1024, windowsHide: true, signal: controller.signal }
+        )
+      }
+
+      const info = await stat(tmpPath)
+      if (!info.isFile() || info.size <= 0) {
+        await unlink(tmpPath).catch(() => {})
+        return { ffmpegAvailable: true, error: 'Preview conversion produced empty output' }
+      }
+      await rename(tmpPath, cachedPath)
+      void pruneFileCacheBySuffix(previewCacheDir, '.preview.mp4', 20, 2 * 1024 * 1024 * 1024)
+      return {
+        ffmpegAvailable: true,
+        previewPath: cachedPath,
+        previewSize: info.size,
+        mimeType: 'video/mp4',
+        cached: false
+      }
+    } catch (err: unknown) {
+      await unlink(tmpPath).catch(() => {})
+      const code = (err as { code?: string })?.code
+      if (code === 'ENOENT') {
+        return { ffmpegAvailable: false, error: 'FFmpeg is not installed on host for preview conversion' }
+      }
+      if ((err as { name?: string })?.name === 'AbortError') {
+        return { ffmpegAvailable: true, error: 'Preview conversion cancelled because drive was disconnected' }
+      }
+      return {
+        ffmpegAvailable: true,
+        error: err instanceof Error ? err.message : 'Unable to convert video preview'
+      }
+    } finally {
+      activeMediaControllers.delete(jobKey)
+    }
+  }).finally(() => {
+    inflightPreviewJobs.delete(cacheKey)
+  })
+
+  inflightPreviewJobs.set(cacheKey, job)
+  return job
+}
+
+export async function hostGetPhotoThumbnailPath(
+  filePath: string,
+  knownMountedPaths: string[],
+  thumbCacheDir: string,
+  size: 'sm' | 'md' = 'sm',
+  allowedRoot?: string
+): Promise<string | null> {
+  const safeFile = await validateSafePath(filePath, knownMountedPaths, allowedRoot)
+  const s = await stat(safeFile)
+  if (!s.isFile() || s.size <= 0) return null
+
+  const cacheKey = createHash('sha256')
+    .update(`${MEDIA_CACHE_VERSION}:pthumb:${safeFile}:${s.size}:${Math.floor(s.mtimeMs)}:${size}`)
+    .digest('hex')
+  const cachedPath = join(thumbCacheDir, `${cacheKey}.jpg`)
+
+  try {
+    const existing = await stat(cachedPath)
+    if (existing.isFile() && existing.size > 0 && existing.size <= 512 * 1024) {
+      return cachedPath
+    }
+  } catch {
+    // Cache miss
+  }
+
+  await mkdir(thumbCacheDir, { recursive: true })
+  await cleanupAbandonedMediaTempsOnce(thumbCacheDir)
+
+  const inflight = inflightPhotoThumbs.get(cacheKey)
+  if (inflight) return inflight
+
+  const maxWidth = size === 'md' ? 1280 : 360
+  const quality = size === 'md' ? '4' : '6'
+
+  const job = withMediaSlot(async (): Promise<string | null> => {
+    try {
+      const existingAfterWait = await stat(cachedPath)
+      if (existingAfterWait.isFile() && existingAfterWait.size > 0) {
+        return cachedPath
+      }
+    } catch {
+      // Proceed
+    }
+
+    const tmpPath = join(thumbCacheDir, `${cacheKey}.${process.pid}.${randomBytes(4).toString('hex')}.tmp.jpg`)
+    try {
+      await execFileAsync(
+        mediaTool('ffmpeg'),
+        [
+          '-y',
+          '-i',
+          safeFile,
+          '-frames:v',
+          '1',
+          '-vf',
+          `scale='min(${maxWidth},iw)':-2`,
+          '-q:v',
+          quality,
+          '-f',
+          'image2',
+          '-vcodec',
+          'mjpeg',
+          tmpPath
+        ],
+        { timeout: 10000, maxBuffer: 512 * 1024, windowsHide: true }
+      )
+      const info = await stat(tmpPath).catch(() => null)
+      if (!info || !info.isFile() || info.size <= 0 || info.size > 512 * 1024) {
+        await unlink(tmpPath).catch(() => {})
+        return null
+      }
+      await rename(tmpPath, cachedPath).catch(async () => {
+        await unlink(tmpPath).catch(() => {})
+      })
+      void pruneFileCacheBySuffix(thumbCacheDir, '.jpg', 800, 256 * 1024 * 1024)
+      return cachedPath
+    } catch {
+      await unlink(tmpPath).catch(() => {})
+      return null
+    }
+  }).finally(() => {
+    inflightPhotoThumbs.delete(cacheKey)
+  })
+
+  inflightPhotoThumbs.set(cacheKey, job)
+  return job
+}
+
+export async function hostGetPhotoThumbnail(
+  filePath: string,
+  knownMountedPaths: string[],
+  thumbCacheDir: string,
+  size: 'sm' | 'md' = 'sm',
+  allowedRoot?: string
+): Promise<HostVideoThumbnailResult | null> {
+  const cachedPath = await hostGetPhotoThumbnailPath(filePath, knownMountedPaths, thumbCacheDir, size, allowedRoot)
+  if (!cachedPath) return null
+  try {
+    const jpgBuf = await readFile(cachedPath)
+    if (jpgBuf.byteLength === 0 || jpgBuf.byteLength > 512 * 1024) return null
+    return { mimeType: 'image/jpeg', dataBase64: jpgBuf.toString('base64'), cached: true }
+  } catch {
+    return null
+  }
+}
+
 function validateLeafName(name: string): string {
   const trimmed = (name || '').trim()
   if (
@@ -607,6 +985,16 @@ export async function hostCreateFolder(
   return { path: target, name: leaf }
 }
 
+async function requireUnusedName(path: string): Promise<void> {
+  try {
+    await lstat(path)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return
+    throw err
+  }
+  throw new Error('An item with that name already exists')
+}
+
 export async function hostRenamePath(
   targetPath: string,
   newName: string,
@@ -623,6 +1011,7 @@ export async function hostRenamePath(
   if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
     throw new Error('Access denied: Invalid target name')
   }
+  if (relative(safeTarget, nextPath)) await requireUnusedName(nextPath)
   await rename(safeTarget, nextPath)
   return { path: nextPath, name: leaf }
 }
@@ -665,6 +1054,7 @@ export async function hostCopyOrMovePaths(
     }
     const targetDest = resolve(safeDestDir, basename(safeSrc))
     if (targetDest.toLowerCase() === safeSrc.toLowerCase()) continue
+    await requireUnusedName(targetDest)
     if (mode === 'copy') {
       await cp(safeSrc, targetDest, { recursive: true, force: false, errorOnExist: true })
     } else {
@@ -805,7 +1195,7 @@ let cachedFfprobeAvailable: boolean | null = null
 export async function hostCheckFfprobeAvailable(): Promise<boolean> {
   if (cachedFfprobeAvailable !== null) return cachedFfprobeAvailable
   try {
-    await execFileAsync('ffprobe', ['-version'], { timeout: 3000, windowsHide: true })
+    await execFileAsync(mediaTool('ffprobe'), ['-version'], { timeout: 3000, windowsHide: true })
     cachedFfprobeAvailable = true
   } catch {
     cachedFfprobeAvailable = false

@@ -256,6 +256,9 @@ export function NasProvider({ children }: { children: ReactNode }): JSX.Element 
 
   // Build incremental drive index + real storage breakdown
   const indexerEnabled = isIntegrationEnabled('search-indexer')
+  const indexedDriveId = activeDevice?.id
+  const indexedDriveName = activeDevice?.name ?? ''
+  const indexedFiles = activeDevice?.files
   const { indexEntries, storageBreakdown, indexUpdatedAt } = useMemo(() => {
     const entries: IndexedEntry[] = []
     const byType: StorageBreakdown['byType'] = {
@@ -272,10 +275,9 @@ export function NasProvider({ children }: { children: ReactNode }): JSX.Element 
     let totalFiles = 0
     let totalFolders = 0
 
-    if (activeDevice && indexerEnabled) {
+    if (indexedDriveId && indexerEnabled) {
       const walk = (items: FileItem[], parents: string[]): number => {
         let dirBytes = 0
-        let dirFiles = 0
         for (const item of items) {
           const relPath = parents.length > 0 ? `/${parents.join('/')}/${item.name}` : `/${item.name}`
           const parentDir = parents.length > 0 ? `/${parents.join('/')}` : '/'
@@ -283,9 +285,9 @@ export function NasProvider({ children }: { children: ReactNode }): JSX.Element 
           const modMs = Date.parse(item.modified || '') || 0
 
           entries.push({
-            id: `${activeDevice.id}:${relPath}`,
-            deviceId: activeDevice.id,
-            deviceName: activeDevice.name,
+            id: `${indexedDriveId}:${relPath}`,
+            deviceId: indexedDriveId,
+            deviceName: indexedDriveName,
             relativePath: relPath,
             parentDir,
             name: item.name,
@@ -298,29 +300,28 @@ export function NasProvider({ children }: { children: ReactNode }): JSX.Element 
 
           if (item.type === 'folder') {
             totalFolders += 1
+            const before = totalFiles
             const subBytes = item.children ? walk(item.children, [...parents, item.name]) : 0
             dirBytes += subBytes
             folderTotals.set(relPath, {
               relativePath: relPath,
               name: item.name,
               bytes: subBytes,
-              fileCount: item.children?.length ?? 0
+              fileCount: totalFiles - before
             })
           } else {
             totalFiles += 1
             totalBytes += sizeBytes
             dirBytes += sizeBytes
-            dirFiles += 1
             const cat = item.type in byType ? (item.type as keyof StorageBreakdown['byType']) : 'other'
             byType[cat].bytes += sizeBytes
             byType[cat].count += 1
           }
         }
-        void dirFiles
         return dirBytes
       }
 
-      walk(activeDevice.files ?? [], [])
+      walk(indexedFiles ?? [], [])
     }
 
     const largestFiles = entries
@@ -334,7 +335,7 @@ export function NasProvider({ children }: { children: ReactNode }): JSX.Element 
 
     return {
       indexEntries: entries,
-      indexUpdatedAt: activeDevice ? Date.now() : null,
+      indexUpdatedAt: indexedDriveId && indexedFiles ? Date.now() : null,
       storageBreakdown: {
         totalBytes,
         totalFiles,
@@ -344,7 +345,7 @@ export function NasProvider({ children }: { children: ReactNode }): JSX.Element 
         largestFolders
       }
     }
-  }, [activeDevice, indexerEnabled])
+  }, [indexedDriveId, indexedDriveName, indexedFiles, indexerEnabled])
 
   const searchIndex = useCallback(
     (query: string, typeFilter: FileItem['type'] | 'all' = 'all'): IndexedEntry[] => {
@@ -668,6 +669,41 @@ export function NasProvider({ children }: { children: ReactNode }): JSX.Element 
   )
 
   void persistAlbums
+
+  // Gentle background thumbnail pre-warmer for locally connected drives (bounded, 1 at a time, cached on disk)
+  useEffect(() => {
+    const thumbEnabled = integrations.find((i) => i.id === 'thumbnail-service')?.enabled ?? true
+    if (!thumbEnabled || !activeDevice || activeDevice.source === 'remote') return
+    const mediaQueue = indexEntries
+      .filter((e) => e.deviceId === activeDevice.id && (e.type === 'image' || e.type === 'video') && !e.name.startsWith('._'))
+      .slice(0, 160)
+    if (mediaQueue.length === 0) return
+
+    let cancelled = false
+    let timerId = 0
+
+    const runWarm = async (): Promise<void> => {
+      for (const entry of mediaQueue) {
+        if (cancelled) return
+        if (entry.type === 'image') {
+          await window.deviceApi.getPhotoThumbnail?.(entry.file.path, 'sm').catch(() => null)
+        } else if (entry.type === 'video') {
+          await window.deviceApi.getVideoThumbnail?.(entry.file.path).catch(() => null)
+        }
+        if (cancelled) return
+        await new Promise<void>((r) => {
+          timerId = window.setTimeout(r, 90)
+        })
+      }
+    }
+
+    const startTimer = window.setTimeout(() => void runWarm(), 600)
+    return () => {
+      cancelled = true
+      window.clearTimeout(startTimer)
+      if (timerId) window.clearTimeout(timerId)
+    }
+  }, [activeDevice, indexEntries, integrations])
 
   return (
     <NasContext.Provider

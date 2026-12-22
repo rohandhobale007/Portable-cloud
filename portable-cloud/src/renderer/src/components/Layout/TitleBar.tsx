@@ -19,14 +19,17 @@ import { useTheme } from '../../context/ThemeContext'
 import { useP2P } from '../../p2p/useP2P'
 import { useNas } from '../../context/NasContext'
 import type { Page } from './Sidebar'
+import type { AppRole } from '../../pages/RoleSelectPage'
 import styles from './TitleBar.module.css'
 
 interface TitleBarProps {
+  appRole: AppRole
   onOpenSearch: () => void
   onNavigate: (page: Page) => void
+  onSwitchRole: () => void
 }
 
-function TitleBar({ onOpenSearch, onNavigate }: TitleBarProps): JSX.Element {
+function TitleBar({ appRole, onOpenSearch, onNavigate, onSwitchRole }: TitleBarProps): JSX.Element {
   const { refreshDevices, isScanning } = useDevices()
   const { theme, toggleTheme } = useTheme()
   const { isOnline, role, connectedPeers, desktopDownloads } = useP2P()
@@ -53,7 +56,7 @@ function TitleBar({ onOpenSearch, onNavigate }: TitleBarProps): JSX.Element {
         <button
           type="button"
           className={styles.appTitle}
-          onClick={() => onNavigate('dashboard')}
+          onClick={() => onNavigate(appRole === 'user' ? 'files' : 'dashboard')}
           style={{ cursor: 'pointer' }}
         >
           <span className={styles.logoPill}>
@@ -61,7 +64,7 @@ function TitleBar({ onOpenSearch, onNavigate }: TitleBarProps): JSX.Element {
           </span>
           <span>Portable Cloud</span>
         </button>
-        <DeviceDropdown />
+        {appRole === 'hoster' && <DeviceDropdown />}
       </div>
 
       <button type="button" className={styles.searchTrigger} onClick={onOpenSearch} aria-label="Global Search">
@@ -73,12 +76,21 @@ function TitleBar({ onOpenSearch, onNavigate }: TitleBarProps): JSX.Element {
       <div className={styles.rightSection}>
         <button
           type="button"
+          className={styles.statusPill}
+          onClick={onSwitchRole}
+          title="Switch between Hoster and User"
+        >
+          <span>{appRole === 'hoster' ? 'Hoster' : 'User'}</span>
+        </button>
+
+        <button
+          type="button"
           className={`${styles.statusPill} ${isOnline ? styles.statusPillLive : ''}`}
-          onClick={() => onNavigate(role === 'viewer' ? 'network' : 'sharing')}
+          onClick={() => onNavigate(appRole === 'user' ? 'user-connect' : 'sharing')}
           title="Connection status"
         >
           <Radio size={12} />
-          <span>{isOnline ? (role === 'host' ? `LIVE (${connectedPeers})` : 'P2P Online') : 'Offline'}</span>
+          <span>{isOnline ? (role === 'host' ? `LIVE (${connectedPeers})` : 'Connected') : 'Offline'}</span>
         </button>
 
         <button

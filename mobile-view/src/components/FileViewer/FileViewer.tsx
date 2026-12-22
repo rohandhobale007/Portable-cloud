@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState, type ReactElement } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState, type ReactElement } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
-import JSZip from 'jszip'
 import { X, FileText, Download, Loader2, AlertCircle, Star, ZoomIn, ZoomOut, ChevronLeft, ChevronRight } from 'lucide-react'
 import { FileItem, formatFileSize } from '../../data/FileItem'
 import { useDevices } from '../../context/DeviceContext'
@@ -8,9 +7,10 @@ import { useP2P } from '../../context/P2PContext'
 import { getMobileMemoryLimitBytes } from '../../p2p/config'
 import { createProgressiveStreamUrl, supportsServiceWorkerStreaming } from '../../p2p/video-stream'
 import { checkBrowserVideoSupport, getVideoContainerMime, UNSUPPORTED_VIDEO_MESSAGE } from '../../p2p/video-support'
-import PdfPreview from './PdfPreview'
 import MediaPlayer from './MediaPlayer'
 import styles from './FileViewer.module.css'
+
+const PdfPreview = lazy(() => import('./PdfPreview'))
 
 interface FileViewerProps {
   file: FileItem | null
@@ -228,6 +228,7 @@ function FileViewer({ file, imageSiblings = [], audioSiblings = [], onSelectFile
 
         if (isDocx) {
           try {
+            const { default: JSZip } = await import('jszip')
             const zip = await JSZip.loadAsync(await fetchedBlob.arrayBuffer())
             const docXmlFile = zip.file('word/document.xml')
             if (!docXmlFile) {
@@ -558,12 +559,12 @@ function FileViewer({ file, imageSiblings = [], audioSiblings = [], onSelectFile
                   onNextTrack={nextAudio && onSelectFile ? () => onSelectFile(nextAudio) : undefined}
                 />
               ) : isPdf && blob && blobUrl ? (
-                <PdfPreview
+                <Suspense fallback={<p>Opening PDF?</p>}><PdfPreview
                   blob={blob}
                   blobUrl={blobUrl}
                   fileName={file.name}
                   onDownload={() => void handleDownload()}
-                />
+                /></Suspense>
               ) : isDocx && wordParagraphs ? (
                 <div className={styles.docScroll}>
                   <div className={styles.docPage}>

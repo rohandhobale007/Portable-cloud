@@ -1,5 +1,6 @@
 import { useState, ReactNode, useMemo, useEffect, useCallback, useRef } from 'react'
 import { Device } from '../data/Device'
+import { FileItem } from '../data/FileItem'
 import { DeviceContext } from './device-context'
 import { useP2P } from '../p2p/useP2P'
 
@@ -12,8 +13,24 @@ export function DeviceProvider({ children }: { children: ReactNode }): JSX.Eleme
   const [isLoadingFiles, setIsLoadingFiles] = useState(false)
   const scanPromise = useRef<Promise<void> | null>(null)
   const activeDeviceIdRef = useRef<string | null>(null)
-  const loadedFiles = useRef(new Map<string, import('../data/FileItem').FileItem[]>())
+  const loadedFiles = useRef(new Map<string, FileItem[]>())
   const fileScans = useRef(new Set<string>())
+  const progressiveJobs = useRef(new Map<number, { deviceId: string; rootPath: string; generation: number }>())
+  const scanGeneration = useRef(new Map<string, number>())
+
+  const mergeDirectory = useCallback((rootPath: string, current: FileItem[], parentPath: string, incoming: FileItem[]): FileItem[] => {
+    const merged = (existing: FileItem[] | undefined): FileItem[] => {
+      const byPath = new Map((existing ?? []).map((item) => [item.path, item]))
+      for (const item of incoming) byPath.set(item.path, { ...byPath.get(item.path), ...item })
+      return Array.from(byPath.values()).sort((a, b) => (a.type === 'folder' ? 0 : 1) - (b.type === 'folder' ? 0 : 1) || a.name.localeCompare(b.name))
+    }
+    if (parentPath === rootPath) return merged(current)
+    const visit = (items: FileItem[]): FileItem[] => items.map((item) => {
+      if (item.path === parentPath && item.type === 'folder') return { ...item, children: merged(item.children) }
+      return item.children ? { ...item, children: visit(item.children) } : item
+    })
+    return visit(current)
+  }, [])
 
   // Merge local drives and remote P2P online drives
   const allDevices = useMemo(() => {
@@ -29,27 +46,50 @@ export function DeviceProvider({ children }: { children: ReactNode }): JSX.Eleme
   }, [allDevices])
 
   const loadDeviceFiles = useCallback(async (device: Device): Promise<void> => {
-    if (loadedFiles.current.has(device.id) || fileScans.current.has(device.id)) return
+    if (fileScans.current.has(device.id)) return
+    const rootPath = device.rootPath ?? device.id
+    const generation = (scanGeneration.current.get(device.id) ?? 0) + 1
+    scanGeneration.current.set(device.id, generation)
+    for (const [scanId, job] of progressiveJobs.current) {
+      if (job.deviceId === device.id) {
+        await window.deviceApi.cancelProgressiveScan?.(scanId)
+        progressiveJobs.current.delete(scanId)
+      }
+    }
     fileScans.current.add(device.id)
+    loadedFiles.current.set(device.id, [])
     if (activeDeviceIdRef.current === device.id) setIsLoadingFiles(true)
     try {
-      let files: import('../data/FileItem').FileItem[] = []
       if (device.source === 'remote') {
-        files = await browseRemoteDirectory(device, device.rootPath ?? '/')
-      } else {
-        files = await window.deviceApi.scanFiles(device.rootPath ?? device.id)
+        const files = await browseRemoteDirectory(device, rootPath)
+        if (scanGeneration.current.get(device.id) === generation) {
+          loadedFiles.current.set(device.id, files)
+          setLocalDevices((prev) => prev.map((item) => item.id === device.id ? { ...item, files, filesLoaded: true } : item))
+        }
+        fileScans.current.delete(device.id)
+        if (activeDeviceIdRef.current === device.id) setIsLoadingFiles(false)
+        return
       }
-      loadedFiles.current.set(device.id, files)
-      setLocalDevices((prev) => prev.map((item) => item.id === device.id ? { ...item, files, filesLoaded: true } : item))
+      const startProgressiveScan = window.deviceApi.startProgressiveScan
+      const onProgressiveScan = window.deviceApi.onProgressiveScan
+      if (!startProgressiveScan || !onProgressiveScan) {
+        const files = await window.deviceApi.scanFiles(rootPath)
+        loadedFiles.current.set(device.id, files)
+        setLocalDevices((prev) => prev.map((item) => item.id === device.id ? { ...item, files, filesLoaded: true } : item))
+        fileScans.current.delete(device.id)
+        if (activeDeviceIdRef.current === device.id) setIsLoadingFiles(false)
+        return
+      }
+      const scanId = await startProgressiveScan(rootPath)
+      progressiveJobs.current.set(scanId, { deviceId: device.id, rootPath, generation })
     } catch (error) {
       console.error(`Could not read files from ${device.name}`, error)
-    } finally {
       fileScans.current.delete(device.id)
       if (activeDeviceIdRef.current === device.id) setIsLoadingFiles(false)
     }
   }, [browseRemoteDirectory])
 
-  const refreshDevices = useCallback((): Promise<void> => {
+  const scanDevicesOnly = useCallback((): Promise<void> => {
     if (scanPromise.current) return scanPromise.current
     setIsScanning(true)
     setScanError(null)
@@ -61,26 +101,25 @@ export function DeviceProvider({ children }: { children: ReactNode }): JSX.Eleme
         }
         const result = await scanDevices()
         const found = result as Device[]
-        setLocalDevices(found.map((device) => {
-          const files = loadedFiles.current.get(device.id)
-          return files ? { ...device, files, filesLoaded: true } : device
-        }))
-
-        // Maintain selection or select first available
-        if (!activeDeviceIdRef.current && found.length > 0) {
-          const first = found[0]
-          activeDeviceIdRef.current = first.id
-          setActiveDeviceId(first.id)
-          void loadDeviceFiles(first)
-        }
-
-        const connectedIds = new Set(found.filter((d) => d.status === 'online').map((device) => device.id))
-        syncAvailableLocalDrives(found.filter((d) => d.status === 'online'))
-        // Keep remote drives in loadedFiles cache too
-        for (const [id] of loadedFiles.current) {
-          if (!connectedIds.has(id) && !id.startsWith('remote_')) {
-            loadedFiles.current.delete(id)
+        const online = found.filter(device => device.status === 'online')
+        const currentIds = new Set(online.map(device => device.id))
+        for (const [scanId, job] of progressiveJobs.current) {
+          if (!currentIds.has(job.deviceId)) {
+            void window.deviceApi.cancelProgressiveScan?.(scanId)
+            progressiveJobs.current.delete(scanId)
+            fileScans.current.delete(job.deviceId)
           }
+        }
+        for (const id of loadedFiles.current.keys()) {
+          if (!currentIds.has(id) && !id.startsWith('remote_')) loadedFiles.current.delete(id)
+        }
+        setLocalDevices(found)
+        syncAvailableLocalDrives(online)
+        const selected = online.find(device => device.id === activeDeviceIdRef.current) || online[0]
+        if (selected && !activeDeviceIdRef.current?.startsWith('remote_')) {
+          activeDeviceIdRef.current = selected.id
+          setActiveDeviceId(selected.id)
+          await loadDeviceFiles(selected)
         }
       } catch (error: unknown) {
         const message = error instanceof Error ? error.message : String(error)
@@ -96,21 +135,55 @@ export function DeviceProvider({ children }: { children: ReactNode }): JSX.Eleme
   }, [loadDeviceFiles])
 
   useEffect(() => {
-    void refreshDevices()
+    const unsubscribe = window.deviceApi.onProgressiveScan?.((payload) => {
+      const job = progressiveJobs.current.get(payload.scanId)
+      if (!job || scanGeneration.current.get(job.deviceId) !== job.generation) return
+      if (payload.error) {
+        progressiveJobs.current.delete(payload.scanId)
+        fileScans.current.delete(job.deviceId)
+        if (activeDeviceIdRef.current === job.deviceId) setIsLoadingFiles(false)
+        return
+      }
+      if (payload.items.length > 0) {
+        const current = loadedFiles.current.get(job.deviceId) ?? []
+        const next = mergeDirectory(job.rootPath, current, payload.parentPath, payload.items)
+        loadedFiles.current.set(job.deviceId, next)
+        setLocalDevices((prev) => prev.map((item) => item.id === job.deviceId ? { ...item, files: next, filesLoaded: true } : item))
+      }
+      if (payload.done) {
+        progressiveJobs.current.delete(payload.scanId)
+        fileScans.current.delete(job.deviceId)
+        if (activeDeviceIdRef.current === job.deviceId) setIsLoadingFiles(false)
+      }
+    })
+    return () => unsubscribe?.()
+  }, [mergeDirectory])
+
+  useEffect(() => {
+    void scanDevicesOnly()
     const mountWatchTimer = window.setInterval(() => {
       void window.deviceApi?.checkMounts?.().then((res) => {
-        if (res?.changed) void refreshDevices()
+        if (res?.changed) void scanDevicesOnly()
       }).catch(() => {})
     }, 2000)
-    const fullScanTimer = window.setInterval(() => void refreshDevices(), 10000)
-    const onFocus = (): void => void refreshDevices()
+    const fullScanTimer = window.setInterval(() => void scanDevicesOnly(), 10000)
+    const onFocus = (): void => void scanDevicesOnly()
     window.addEventListener('focus', onFocus)
     return () => {
       window.clearInterval(mountWatchTimer)
       window.clearInterval(fullScanTimer)
       window.removeEventListener('focus', onFocus)
     }
-  }, [refreshDevices])
+  }, [scanDevicesOnly])
+
+  const refreshDevices = useCallback(async (): Promise<void> => {
+    if (scanPromise.current) await scanPromise.current
+    const id = activeDeviceIdRef.current
+    if (id) loadedFiles.current.delete(id)
+    const remote = remoteDevices.find(device => device.id === id)
+    if (remote) await loadDeviceFiles(remote)
+    await scanDevicesOnly()
+  }, [remoteDevices, loadDeviceFiles, scanDevicesOnly])
 
   // Automatically select remote device when it first connects if no local drives exist
   useEffect(() => {

@@ -108,13 +108,13 @@ export class Room {
 
     if (requestedRole === 'host') {
       if (this.hostPendingReconnect) {
+        if (this.keyCommitment !== commit) {
+          return new Response('Room key commitment mismatch', { status: 403 })
+        }
         this.hostPendingReconnect = false
         if (this.hostReconnectTimer !== null) {
           clearTimeout(this.hostReconnectTimer)
           this.hostReconnectTimer = null
-        }
-        if (this.keyCommitment !== commit) {
-          return new Response('Room key commitment mismatch', { status: 403 })
         }
       } else if (this.hostEverConnected || this.sessions.size !== 0) {
         return new Response('Room already has or had a host', { status: 403 })
@@ -124,6 +124,10 @@ export class Room {
       this.neverExpire = url.searchParams.get('neverExpire') === '1'
       this.keyCommitment = commit
       this.expiresAt = exp
+      if (this.expiryTimer !== null) {
+        clearTimeout(this.expiryTimer)
+        this.expiryTimer = null
+      }
       if (!this.neverExpire) {
         const ttlMs = Math.max(1000, (exp - now) * 1000)
         this.expiryTimer = setTimeout(() => {

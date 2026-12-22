@@ -53,7 +53,10 @@ export default function BackupCenterPage(): JSX.Element {
   const [restoreConflicts, setRestoreConflicts] = useState<string[]>([])
 
   const loadBackups = async (): Promise<void> => {
-    const res = await window.nasApi?.listBackups()
+    const res = await window.nasApi?.listBackups().catch(() => {
+      pushToast('Backup history could not be read.', 'error')
+      return null
+    })
     if (res) {
       setJobs(res.jobs || [])
       setHistory(res.history || [])
@@ -62,7 +65,11 @@ export default function BackupCenterPage(): JSX.Element {
 
   useEffect(() => {
     void loadBackups()
-    const unsub = window.nasApi?.onBackupProgress((p) => setProgress(p))
+    const unsub = window.nasApi?.onBackupProgress(p => {
+      setRunningJobId(p.phase === 'done' ? null : p.jobId)
+      setProgress(p.phase === 'done' ? null : p)
+      if (p.phase === 'done') void loadBackups()
+    })
     return () => unsub?.()
   }, [])
 
@@ -124,8 +131,13 @@ export default function BackupCenterPage(): JSX.Element {
     setRestoreDestDir(job.sourceDir)
     setSelectedRelPaths([])
     setRestoreConflicts([])
-    const files = (await window.nasApi?.listBackupFiles(job.destDir)) || []
-    setRestoreFiles(files)
+    setRestoreFiles([])
+    try {
+      setRestoreFiles((await window.nasApi?.listBackupFiles(job.destDir)) || [])
+    } catch {
+      setRestoreJob(null)
+      pushToast('Reconnect the backup destination to restore files.', 'error')
+    }
   }
 
   const runRestore = async (overwriteExisting: boolean): Promise<void> => {
@@ -135,7 +147,15 @@ export default function BackupCenterPage(): JSX.Element {
       relPaths: selectedRelPaths,
       restoreDestDir,
       overwriteExisting
+    }).catch(() => {
+      pushToast('Restore failed. Check that both folders are connected.', 'error')
+      return null
     })
+    if (!res) return
+    if (res.errors.length) {
+      pushToast(`Restored ${res.restored}. ${res.errors[0]}`, 'error')
+      return
+    }
     if (res.conflicts.length > 0 && !overwriteExisting) {
       setRestoreConflicts(res.conflicts)
       return
@@ -152,7 +172,7 @@ export default function BackupCenterPage(): JSX.Element {
         <div className={styles.titleBlock}>
           <h1 className={styles.title}>Backup Center</h1>
           <span className={styles.subtitle}>
-            Local incremental & SHA-256 verified backups to independent folders or secondary drives
+            Scheduled jobs catch up once when Portable Cloud opens. Changed destination files are kept beside the new copy with a .previous suffix.
           </span>
         </div>
       </header>
@@ -321,6 +341,7 @@ export default function BackupCenterPage(): JSX.Element {
                       <span className={`${styles.pill} ${h.status === 'success' ? styles.pillGreen : h.status === 'partial' ? styles.pillAmber : styles.pillRed}`}>
                         {h.status}
                       </span>
+                      {h.errors.length > 0 && <details><summary>Details</summary>{h.errors.map((error, i) => <div key={i}>{error}</div>)}</details>}
                     </td>
                   </tr>
                 ))}

@@ -2,7 +2,6 @@ import { useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   LayoutDashboard,
-  Activity,
   FolderOpen,
   Image,
   Video,
@@ -11,23 +10,20 @@ import {
   Download,
   HardDrive,
   PieChart,
-  ArchiveRestore,
   Radio,
   MonitorSmartphone,
-  History,
-  Blocks,
-  Network,
-  Cpu,
   Settings,
   PanelLeftClose,
-  PanelLeftOpen
+  PanelLeftOpen,
+  ArrowLeftRight
 } from 'lucide-react'
 import { useP2P } from '../../p2p/useP2P'
+import type { AppRole } from '../../pages/RoleSelectPage'
 import styles from './Sidebar.module.css'
 
 export type Page =
   | 'dashboard'
-  | 'activity'
+  | 'user-connect'
   | 'files'
   | 'photos'
   | 'videos'
@@ -36,13 +32,8 @@ export type Page =
   | 'downloads'
   | 'drives'
   | 'analytics'
-  | 'backup'
   | 'sharing'
   | 'devices'
-  | 'history'
-  | 'apps'
-  | 'network'
-  | 'monitor'
   | 'settings'
 
 interface NavItem {
@@ -56,12 +47,13 @@ interface NavSection {
   items: NavItem[]
 }
 
-const SECTIONS: NavSection[] = [
+const HOST_SECTIONS: NavSection[] = [
   {
     title: 'OVERVIEW',
     items: [
       { id: 'dashboard', icon: LayoutDashboard, label: 'Dashboard' },
-      { id: 'activity', icon: Activity, label: 'Activity' }
+      { id: 'devices', icon: MonitorSmartphone, label: 'Connected Devices' },
+      { id: 'sharing', icon: Radio, label: 'Live Sharing' }
     ]
   },
   {
@@ -79,45 +71,62 @@ const SECTIONS: NavSection[] = [
     title: 'STORAGE',
     items: [
       { id: 'drives', icon: HardDrive, label: 'Drives' },
-      { id: 'analytics', icon: PieChart, label: 'Storage Analytics' },
-      { id: 'backup', icon: ArchiveRestore, label: 'Backup Center' }
+      { id: 'analytics', icon: PieChart, label: 'Storage Analytics' }
     ]
   },
   {
-    title: 'SHARING',
+    title: 'PREFERENCES',
+    items: [{ id: 'settings', icon: Settings, label: 'Settings' }]
+  }
+]
+
+const USER_SECTIONS: NavSection[] = [
+  {
+    title: 'SHARED FILES',
     items: [
-      { id: 'sharing', icon: Radio, label: 'Live Sharing' },
-      { id: 'devices', icon: MonitorSmartphone, label: 'Connected Devices' },
-      { id: 'history', icon: History, label: 'Sharing History' }
+      { id: 'files', icon: FolderOpen, label: 'All Files' },
+      { id: 'photos', icon: Image, label: 'Photos' },
+      { id: 'videos', icon: Video, label: 'Videos' },
+      { id: 'music', icon: Music, label: 'Music' },
+      { id: 'documents', icon: FileText, label: 'Documents' },
+      { id: 'downloads', icon: Download, label: 'Downloads' }
     ]
   },
   {
-    title: 'SYSTEM',
+    title: 'CONNECTION',
     items: [
-      { id: 'apps', icon: Blocks, label: 'Applications' },
-      { id: 'network', icon: Network, label: 'Network Center' },
-      { id: 'monitor', icon: Cpu, label: 'System Monitor' },
+      { id: 'user-connect', icon: Radio, label: 'Connect / Status' },
       { id: 'settings', icon: Settings, label: 'Settings' }
     ]
   }
 ]
 
 interface SidebarProps {
+  appRole: AppRole
   activePage: Page
   collapsed: boolean
   onToggleCollapsed: () => void
   onPageChange: (page: Page) => void
+  onSwitchRole: () => void
 }
 
-function Sidebar({ activePage, collapsed, onToggleCollapsed, onPageChange }: SidebarProps): JSX.Element {
+function Sidebar({
+  appRole,
+  activePage,
+  collapsed,
+  onToggleCollapsed,
+  onPageChange,
+  onSwitchRole
+}: SidebarProps): JSX.Element {
   const { isOnline, role } = useP2P()
   const [tooltip, setTooltip] = useState<{ label: string; y: number } | null>(null)
   const isHosting = isOnline && role === 'host'
+  const sections = appRole === 'user' ? USER_SECTIONS : HOST_SECTIONS
 
   return (
     <aside className={`${styles.sidebar} ${collapsed ? styles.sidebarCollapsed : ''}`}>
-      <nav className={styles.scrollArea} aria-label="Primary NAS navigation">
-        {SECTIONS.map((section) => (
+      <nav className={styles.scrollArea} aria-label="Primary Portable Cloud navigation">
+        {sections.map((section) => (
           <div key={section.title} className={styles.section}>
             {!collapsed && <div className={styles.sectionTitle}>{section.title}</div>}
             {section.items.map((item) => {
@@ -147,7 +156,9 @@ function Sidebar({ activePage, collapsed, onToggleCollapsed, onPageChange }: Sid
                   )}
                   <Icon size={17} strokeWidth={1.7} />
                   {!collapsed && <span className={styles.label}>{item.label}</span>}
-                  {!collapsed && item.id === 'sharing' && isHosting && <span className={styles.liveDot} title="LIVE" />}
+                  {!collapsed && (item.id === 'sharing' || item.id === 'dashboard') && isHosting && (
+                    <span className={styles.liveDot} title="LIVE" />
+                  )}
                 </button>
               )
             })}
@@ -155,15 +166,26 @@ function Sidebar({ activePage, collapsed, onToggleCollapsed, onPageChange }: Sid
         ))}
       </nav>
 
-      <div className={styles.footer}>
+      <div className={styles.footer} style={{ flexDirection: collapsed ? 'column' : 'row' }}>
+        <button
+          type="button"
+          className={styles.collapseBtn}
+          onClick={onSwitchRole}
+          title={appRole === 'hoster' ? 'Switch to User role' : 'Switch to Hoster role'}
+          aria-label="Switch role"
+        >
+          <ArrowLeftRight size={15} />
+          {!collapsed && <span>Switch role</span>}
+        </button>
         <button
           type="button"
           className={styles.collapseBtn}
           onClick={onToggleCollapsed}
           title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          style={{ width: collapsed ? '100%' : 34, flexShrink: 0 }}
         >
-          {collapsed ? <PanelLeftOpen size={16} /> : <><PanelLeftClose size={16} /><span>Collapse</span></>}
+          {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
         </button>
       </div>
 

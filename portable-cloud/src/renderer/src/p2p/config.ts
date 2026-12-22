@@ -26,6 +26,17 @@ function isLoopbackHost(urlStr: string): boolean {
   }
 }
 
+export function isPrivateOrLoopbackUrl(urlStr: string): boolean {
+  try {
+    const host = new URL(urlStr).hostname
+    return /^(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|\[::1\])$/i.test(
+      host
+    )
+  } catch {
+    return false
+  }
+}
+
 export function normalizeSignalingUrl(rawUrl: string): string {
   let cleaned = rawUrl.trim()
   if (!cleaned) return ''
@@ -164,6 +175,14 @@ export function getDefaultPublicViewerUrl(lanIp?: string, signalingUrl?: string)
       return cleaned
     }
   }
+  const hasPublicSignaling = Boolean(
+    signalingUrl &&
+      !isPrivateOrLoopbackUrl(signalingUrl) &&
+      normalizeSignalingUrl(signalingUrl) !== PLACEHOLDER_SIGNALING_URL
+  )
+  if (hasPublicSignaling) {
+    return 'https://portable-cloud.pages.dev'
+  }
   const usingLocalSignaling = Boolean(signalingUrl && isLoopbackHost(signalingUrl))
   if (import.meta.env.DEV || usingLocalSignaling) {
     if (lanIp && !isLoopbackHost(`http://${lanIp}`)) {
@@ -172,6 +191,27 @@ export function getDefaultPublicViewerUrl(lanIp?: string, signalingUrl?: string)
     return 'http://localhost:5174'
   }
   return 'https://portable-cloud.pages.dev'
+}
+
+export function validateCrossNetworkReadiness(
+  signalingUrl: string,
+  viewerUrl: string,
+  turnActive: boolean
+): { ready: boolean; warnings: string[] } {
+  const warnings: string[] = []
+  const sigCheck = validateSignalingConfig(signalingUrl)
+  if (!sigCheck.valid && sigCheck.warning) {
+    warnings.push(sigCheck.warning)
+  } else if (isPrivateOrLoopbackUrl(signalingUrl)) {
+    warnings.push('Signaling server uses a local/LAN address; viewers on 4G/5G or remote Wi-Fi cannot reach it.')
+  }
+  if (isPrivateOrLoopbackUrl(viewerUrl)) {
+    warnings.push('Public viewer URL uses a local/LAN address; QR links will only work on the same Wi-Fi.')
+  }
+  if (!turnActive) {
+    warnings.push('TURN relay is optional and not configured; direct P2P via free STUN is active, though strict symmetric NATs or 5G carriers may block direct connections.')
+  }
+  return { ready: warnings.length === 0, warnings }
 }
 
 export function getPublicViewerUrl(lanIp?: string, signalingUrl?: string): string {

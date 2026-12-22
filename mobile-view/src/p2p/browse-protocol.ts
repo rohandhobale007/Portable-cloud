@@ -1,4 +1,11 @@
-import { BrowseControlFrame, BrowseFileMetaResponse, BrowseVideoProbeResponse, BrowseVideoThumbResponse } from './types'
+import {
+  BrowseControlFrame,
+  BrowseFileMetaResponse,
+  BrowseVideoProbeResponse,
+  BrowseVideoThumbResponse,
+  BrowseVideoPreviewResponse,
+  BrowsePhotoThumbResponse
+} from './types'
 import { FileItem } from '../data/FileItem'
 import { PeerManager } from './peers'
 import {
@@ -84,6 +91,8 @@ export class BrowseProtocol {
   private pendingMeta = new Map<number, PendingRequest<BrowseFileMetaResponse>>()
   private pendingVideoProbe = new Map<number, PendingRequest<BrowseVideoProbeResponse>>()
   private pendingVideoThumb = new Map<number, PendingRequest<BrowseVideoThumbResponse>>()
+  private pendingVideoPreview = new Map<number, PendingRequest<BrowseVideoPreviewResponse>>()
+  private pendingPhotoThumb = new Map<number, PendingRequest<BrowsePhotoThumbResponse>>()
   private activeIncoming = new Map<number, ActiveIncomingFile>()
 
   private authStatus = new Map<string, 'pending' | 'ok' | 'error'>()
@@ -451,6 +460,30 @@ export class BrowseProtocol {
       return
     }
 
+    if (frame.t === 'video-preview-res') {
+      const pending = this.pendingVideoPreview.get(frame.reqId)
+      if (pending && pending.peerId === peerId) {
+        window.clearTimeout(pending.timeout)
+        this.pendingVideoPreview.delete(frame.reqId)
+        pending.resolve(frame)
+      }
+      return
+    }
+
+    if (frame.t === 'photo-thumb-res') {
+      const pending = this.pendingPhotoThumb.get(frame.reqId)
+      if (pending && pending.peerId === peerId) {
+        window.clearTimeout(pending.timeout)
+        this.pendingPhotoThumb.delete(frame.reqId)
+        if (frame.error || !frame.dataBase64) {
+          pending.reject(new Error(frame.error || 'Thumbnail unavailable'))
+        } else {
+          pending.resolve(frame)
+        }
+      }
+      return
+    }
+
     if (frame.t === 'file-preparing') {
       const incoming = this.activeIncoming.get(frame.reqId)
       if (incoming && incoming.peerId === peerId && !incoming.settled) {
@@ -797,6 +830,87 @@ export class BrowseProtocol {
     })
   }
 
+  public async prepareRemoteVideoPreview(
+    peerId: string,
+    deviceId: string,
+    path: string
+  ): Promise<BrowseVideoPreviewResponse> {
+    const channel = this.peerManager.getChannel(peerId) || this.peerManager.getAnyChannel()
+    if (!channel || channel.readyState !== 'open') {
+      throw new Error('P2P connection is not ready')
+    }
+    await this.ensurePeerAuthenticated(peerId)
+
+    const reqId = this.nextReqId++
+    return new Promise<BrowseVideoPreviewResponse>((resolve, reject) => {
+      const timeout = window.setTimeout(() => {
+        this.pendingVideoPreview.delete(reqId)
+        reject(new Error('Preview preparation timed out'))
+      }, 180000)
+
+      this.pendingVideoPreview.set(reqId, { resolve, reject, timeout, peerId })
+      const frame: BrowseControlFrame = { t: 'video-preview', reqId, deviceId, path }
+      this.peerManager.sendWithBackpressure(channel, JSON.stringify(frame)).catch((err) => {
+        window.clearTimeout(timeout)
+        this.pendingVideoPreview.delete(reqId)
+        reject(err instanceof Error ? err : new Error('Failed to request video preview'))
+      })
+    })
+  }
+
+  public async getRemotePhotoThumbnail(
+    peerId: string,
+    deviceId: string,
+    path: string,
+    size: 'sm' | 'md' = 'sm',
+    signal?: AbortSignal
+  ): Promise<string | null> {
+    const channel = this.peerManager.getChannel(peerId) || this.peerManager.getAnyChannel()
+    if (!channel || channel.readyState !== 'open') return null
+    await this.ensurePeerAuthenticated(peerId)
+    if (signal?.aborted) return null
+
+    const reqId = this.nextReqId++
+    return new Promise<string | null>((resolve) => {
+      const onAbort = (): void => {
+        window.clearTimeout(timeout)
+        this.pendingPhotoThumb.delete(reqId)
+        resolve(null)
+      }
+      const timeout = window.setTimeout(() => {
+        signal?.removeEventListener('abort', onAbort)
+        this.pendingPhotoThumb.delete(reqId)
+        resolve(null)
+      }, 12000)
+
+      signal?.addEventListener('abort', onAbort, { once: true })
+      this.pendingPhotoThumb.set(reqId, {
+        resolve: (res) => {
+          signal?.removeEventListener('abort', onAbort)
+          if (res.dataBase64) {
+            resolve(`data:${res.mimeType || 'image/jpeg'};base64,${res.dataBase64}`)
+          } else {
+            resolve(null)
+          }
+        },
+        reject: () => {
+          signal?.removeEventListener('abort', onAbort)
+          resolve(null)
+        },
+        timeout,
+        peerId
+      })
+
+      const frame: BrowseControlFrame = { t: 'photo-thumb', reqId, deviceId, path, size }
+      this.peerManager.sendWithBackpressure(channel, JSON.stringify(frame)).catch(() => {
+        window.clearTimeout(timeout)
+        signal?.removeEventListener('abort', onAbort)
+        this.pendingPhotoThumb.delete(reqId)
+        resolve(null)
+      })
+    })
+  }
+
   public async getFileRange(
     peerId: string,
     deviceId: string,
@@ -804,7 +918,8 @@ export class BrowseProtocol {
     offset: number,
     length: number,
     mimeType = 'application/octet-stream',
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    preview = false
   ): Promise<Blob> {
     const blob = await this.startFileTransfer(
       peerId,
@@ -817,7 +932,8 @@ export class BrowseProtocol {
       signal,
       {
         offset: Math.max(0, Math.floor(offset)),
-        length: Math.min(4 * 1024 * 1024, Math.max(1, Math.floor(length)))
+        length: Math.min(4 * 1024 * 1024, Math.max(1, Math.floor(length))),
+        preview
       }
     )
     if (!blob) {
@@ -832,7 +948,8 @@ export class BrowseProtocol {
     path: string,
     mimeType = 'application/octet-stream',
     onProgress?: (progress0to1: number, receivedBytes: number) => void,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    preview = false
   ): Promise<Blob> {
     const blob = await this.startFileTransfer(
       peerId,
@@ -842,7 +959,8 @@ export class BrowseProtocol {
       mimeType,
       null,
       onProgress,
-      signal
+      signal,
+      preview ? { offset: 0, length: 0, preview: true } : undefined
     )
     if (!blob) {
       throw new Error('Unexpected empty blob result')
@@ -880,7 +998,7 @@ export class BrowseProtocol {
     sink: MobileDownloadSink | null,
     onProgress?: (progress0to1: number, receivedBytes: number) => void,
     signal?: AbortSignal,
-    rangeOpts?: { offset: number; length: number }
+    rangeOpts?: { offset: number; length: number; preview?: boolean }
   ): Promise<Blob | null> {
     const channel = this.peerManager.getChannel(peerId) || this.peerManager.getAnyChannel()
     if (!channel || channel.readyState !== 'open') {
@@ -951,9 +1069,24 @@ export class BrowseProtocol {
       this.activeIncoming.set(reqId, incoming)
       this.resetInactivityTimer(incoming)
 
-      const frame: BrowseControlFrame = rangeOpts
-        ? { t: 'file-get', reqId, deviceId, path, offset: rangeOpts.offset, length: rangeOpts.length }
-        : { t: 'file-get', reqId, deviceId, path }
+      const frame: BrowseControlFrame =
+        rangeOpts && rangeOpts.length > 0
+          ? {
+              t: 'file-get',
+              reqId,
+              deviceId,
+              path,
+              offset: rangeOpts.offset,
+              length: rangeOpts.length,
+              ...(rangeOpts.preview ? { preview: true } : {})
+            }
+          : {
+              t: 'file-get',
+              reqId,
+              deviceId,
+              path,
+              ...(rangeOpts?.preview ? { preview: true } : {})
+            }
       this.peerManager.sendWithBackpressure(channel, JSON.stringify(frame)).catch((err) => {
         void this.failIncoming(
           incoming,

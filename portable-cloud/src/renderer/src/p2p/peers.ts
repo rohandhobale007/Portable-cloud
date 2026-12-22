@@ -4,9 +4,16 @@ import { SignalingSignalMessage } from './types'
 export interface ConnectionDiagnostics {
   connectionType: 'direct' | 'relayed' | 'unknown'
   iceState: RTCIceConnectionState | 'unknown'
+  iceGatheringState: RTCIceGatheringState | 'unknown'
   connectionState: RTCPeerConnectionState | 'unknown'
   localCandidateType?: string
   remoteCandidateType?: string
+  transportProtocol?: string
+  rttMs?: number | null
+  bytesSent?: number
+  bytesReceived?: number
+  connectDurationMs?: number | null
+  failureCount?: number
 }
 
 export interface PeerConnectionCallbacks {
@@ -16,6 +23,7 @@ export interface PeerConnectionCallbacks {
   onControlMessage: (peerId: string, text: string) => void
   onConnectionStateChange?: (peerId: string, state: RTCPeerConnectionState) => void
   onIceConnectionStateChange?: (peerId: string, state: RTCIceConnectionState) => void
+  onIceGatheringStateChange?: (peerId: string, state: RTCIceGatheringState) => void
 }
 
 export class PeerManager {
@@ -23,12 +31,19 @@ export class PeerManager {
   private dataChannels: Map<string, RTCDataChannel> = new Map()
   private channelPeers: WeakMap<RTCDataChannel, RTCPeerConnection> = new WeakMap()
   private iceCandidateQueues: Map<string, RTCIceCandidateInit[]> = new Map()
+  private seenRemoteCandidates: Map<string, Set<string>> = new Map()
   private disconnectTimers: Map<string, number> = new Map()
+  private offererPeers: Set<string> = new Set()
+  private iceRestartInFlight: Set<string> = new Set()
+  private connectStartedAt: Map<string, number> = new Map()
+  private connectDurationMs: Map<string, number> = new Map()
+  private failureCounts: Map<string, number> = new Map()
 
   constructor(
     private signaling: SignalingClient,
     private iceServers: RTCIceServer[],
-    private callbacks: PeerConnectionCallbacks
+    private callbacks: PeerConnectionCallbacks,
+    private iceTransportPolicy: RTCIceTransportPolicy = 'all'
   ) {}
 
   public getChannel(peerId: string): RTCDataChannel | undefined {
@@ -54,7 +69,15 @@ export class PeerManager {
    * Connects to a peer by initiating an offer (typically host to joiner, or parent to child).
    */
   public async initiateConnection(targetPeerId: string): Promise<void> {
+    const existing = this.peers.get(targetPeerId)
+    if (
+      existing &&
+      (existing.connectionState === 'connected' || existing.connectionState === 'connecting')
+    ) {
+      return
+    }
     const pc = this.createPeerConnection(targetPeerId)
+    this.offererPeers.add(targetPeerId)
     // Create the reliable ordered data channel
     const dc = pc.createDataChannel('browse', {
       ordered: true
@@ -70,6 +93,32 @@ export class PeerManager {
       type: 'offer',
       data: offer
     })
+  }
+
+  public async restartPeerIce(peerId: string): Promise<boolean> {
+    const pc = this.peers.get(peerId)
+    if (!pc || pc.connectionState === 'closed' || this.iceRestartInFlight.has(peerId)) {
+      return false
+    }
+    this.iceRestartInFlight.add(peerId)
+    try {
+      if (this.offererPeers.has(peerId)) {
+        const offer = await pc.createOffer({ iceRestart: true })
+        await pc.setLocalDescription(offer)
+        this.signaling.send({
+          t: 'signal',
+          to: peerId,
+          type: 'offer',
+          data: offer
+        })
+        return true
+      }
+      pc.restartIce?.()
+      return false
+    } catch {
+      this.iceRestartInFlight.delete(peerId)
+      return false
+    }
   }
 
   /**
@@ -109,6 +158,7 @@ export class PeerManager {
 
     if (signalMsg.type === 'answer') {
       if (pc) {
+        this.iceRestartInFlight.delete(fromPeerId)
         await pc.setRemoteDescription(new RTCSessionDescription(signalMsg.data as RTCSessionDescriptionInit))
         const queued = this.iceCandidateQueues.get(fromPeerId) || []
         for (const candidate of queued) {
@@ -121,6 +171,15 @@ export class PeerManager {
 
     if (signalMsg.type === 'ice') {
       const candidateInit = signalMsg.data as RTCIceCandidateInit
+      const dedupKey = `${candidateInit?.usernameFragment || ''}|${candidateInit?.candidate || ''}|${candidateInit?.sdpMid || ''}|${candidateInit?.sdpMLineIndex ?? ''}`
+      let seen = this.seenRemoteCandidates.get(fromPeerId)
+      if (!seen) {
+        seen = new Set<string>()
+        this.seenRemoteCandidates.set(fromPeerId, seen)
+      }
+      if (dedupKey && seen.has(dedupKey)) return
+      if (dedupKey) seen.add(dedupKey)
+
       if (pc && pc.remoteDescription && pc.remoteDescription.type) {
         try {
           await pc.addIceCandidate(new RTCIceCandidate(candidateInit))
@@ -139,13 +198,18 @@ export class PeerManager {
 
   private createPeerConnection(peerId: string): RTCPeerConnection {
     // If existing pc, close it
-    this.closePeer(peerId)
+    // ICE can arrive before the offer. Do not discard that queue when creating
+    // the first connection; replacement connections still clear obsolete ICE.
+    if (this.peers.has(peerId)) this.closePeer(peerId)
 
     const pc = new RTCPeerConnection({
-      iceServers: this.iceServers
+      iceServers: this.iceServers,
+      iceTransportPolicy: this.iceTransportPolicy,
+      iceCandidatePoolSize: 4
     })
 
     this.peers.set(peerId, pc)
+    this.connectStartedAt.set(peerId, Date.now())
 
     pc.onicecandidate = (event) => {
       if (event.candidate) {
@@ -162,7 +226,20 @@ export class PeerManager {
       this.setupDataChannel(peerId, event.channel, pc)
     }
 
+    pc.onicegatheringstatechange = () => {
+      this.callbacks.onIceGatheringStateChange?.(peerId, pc.iceGatheringState)
+    }
+
     pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+        this.iceRestartInFlight.delete(peerId)
+        const started = this.connectStartedAt.get(peerId)
+        if (started !== undefined && !this.connectDurationMs.has(peerId)) {
+          this.connectDurationMs.set(peerId, Math.max(0, Date.now() - started))
+        }
+      } else if (pc.iceConnectionState === 'failed') {
+        this.failureCounts.set(peerId, (this.failureCounts.get(peerId) || 0) + 1)
+      }
       this.callbacks.onIceConnectionStateChange?.(peerId, pc.iceConnectionState)
     }
 
@@ -173,10 +250,19 @@ export class PeerManager {
         window.clearTimeout(prevTimer)
         this.disconnectTimers.delete(peerId)
       }
-      if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+      if (pc.connectionState === 'connected') {
+        this.iceRestartInFlight.delete(peerId)
+        const started = this.connectStartedAt.get(peerId)
+        if (started !== undefined && !this.connectDurationMs.has(peerId)) {
+          this.connectDurationMs.set(peerId, Math.max(0, Date.now() - started))
+        }
+      } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        if (pc.connectionState === 'failed') {
+          this.failureCounts.set(peerId, (this.failureCounts.get(peerId) || 0) + 1)
+        }
         this.closePeer(peerId)
       } else if (pc.connectionState === 'disconnected') {
-        try { pc.restartIce?.() } catch { /* ignore */ }
+        void this.restartPeerIce(peerId)
         const timer = window.setTimeout(() => {
           this.disconnectTimers.delete(peerId)
           if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
@@ -302,6 +388,10 @@ export class PeerManager {
       this.peers.delete(peerId)
     }
     this.iceCandidateQueues.delete(peerId)
+    this.seenRemoteCandidates.delete(peerId)
+    this.offererPeers.delete(peerId)
+    this.iceRestartInFlight.delete(peerId)
+    this.connectStartedAt.delete(peerId)
   }
 
   public closeAll(): void {
@@ -316,14 +406,22 @@ export class PeerManager {
       return {
         connectionType: 'unknown',
         iceState: 'unknown',
-        connectionState: 'unknown'
+        iceGatheringState: 'unknown',
+        connectionState: 'unknown',
+        rttMs: null,
+        connectDurationMs: this.connectDurationMs.get(peerId) ?? null,
+        failureCount: this.failureCounts.get(peerId) || 0
       }
     }
 
     const result: ConnectionDiagnostics = {
       connectionType: 'unknown',
       iceState: pc.iceConnectionState,
-      connectionState: pc.connectionState
+      iceGatheringState: pc.iceGatheringState,
+      connectionState: pc.connectionState,
+      rttMs: null,
+      connectDurationMs: this.connectDurationMs.get(peerId) ?? null,
+      failureCount: this.failureCounts.get(peerId) || 0
     }
 
     try {
@@ -370,8 +468,19 @@ export class PeerManager {
             : undefined
         const localType = typeof local?.candidateType === 'string' ? local.candidateType : undefined
         const remoteType = typeof remote?.candidateType === 'string' ? remote.candidateType : undefined
+        const protocol = typeof local?.protocol === 'string' ? local.protocol : undefined
         result.localCandidateType = localType
         result.remoteCandidateType = remoteType
+        result.transportProtocol = protocol
+        if (typeof selectedPair.currentRoundTripTime === 'number' && Number.isFinite(selectedPair.currentRoundTripTime)) {
+          result.rttMs = Math.round(selectedPair.currentRoundTripTime * 1000)
+        }
+        if (typeof selectedPair.bytesSent === 'number') {
+          result.bytesSent = selectedPair.bytesSent
+        }
+        if (typeof selectedPair.bytesReceived === 'number') {
+          result.bytesReceived = selectedPair.bytesReceived
+        }
         if (localType === 'relay' || remoteType === 'relay') {
           result.connectionType = 'relayed'
         } else if (localType || remoteType) {

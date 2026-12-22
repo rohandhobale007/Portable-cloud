@@ -108,6 +108,7 @@ export interface BrowseFileGetRequest {
   chunkSize?: number
   offset?: number
   length?: number
+  preview?: boolean
 }
 
 export interface BrowseFilePreparingResponse {
@@ -224,6 +225,39 @@ export interface BrowseVideoThumbResponse {
   error?: string
 }
 
+export interface BrowseVideoPreviewRequest {
+  t: 'video-preview'
+  reqId: number
+  deviceId: string
+  path: string
+}
+
+export interface BrowseVideoPreviewResponse {
+  t: 'video-preview-res'
+  reqId: number
+  ffmpegAvailable?: boolean
+  ready?: boolean
+  previewSize?: number
+  mimeType?: 'video/mp4'
+  error?: string
+}
+
+export interface BrowsePhotoThumbRequest {
+  t: 'photo-thumb'
+  reqId: number
+  deviceId: string
+  path: string
+  size?: 'sm' | 'md'
+}
+
+export interface BrowsePhotoThumbResponse {
+  t: 'photo-thumb-res'
+  reqId: number
+  mimeType?: 'image/jpeg'
+  dataBase64?: string
+  error?: string
+}
+
 export type BrowseControlFrame =
   | BrowseLsRequest
   | BrowseLsResponse
@@ -248,3 +282,7 @@ export type BrowseControlFrame =
   | BrowseVideoProbeResponse
   | BrowseVideoThumbRequest
   | BrowseVideoThumbResponse
+  | BrowseVideoPreviewRequest
+  | BrowseVideoPreviewResponse
+  | BrowsePhotoThumbRequest
+  | BrowsePhotoThumbResponse

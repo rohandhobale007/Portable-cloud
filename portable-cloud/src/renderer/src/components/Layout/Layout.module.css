@@ -4,12 +4,14 @@
   height: 100vh;
   width: 100vw;
   overflow: hidden;
+  background: var(--bg-shell);
 }
 
 .body {
   display: flex;
   flex: 1;
   overflow: hidden;
+  padding: 0 10px 10px 0;
 }
 
 .content {
@@ -18,20 +20,23 @@
   display: flex;
   flex-direction: column;
   background: var(--bg-primary);
-  transition: background-color var(--transition-normal);
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-xl);
+  box-shadow: var(--shadow-sm);
+  transition: background-color var(--transition-normal), border-color var(--transition-normal);
 }
 
 .pageWrapper {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 20px 24px;
+  padding: 26px 32px 32px;
 }
 
 .toastStack {
   position: fixed;
-  right: 18px;
-  bottom: 18px;
+  right: 22px;
+  bottom: 22px;
   z-index: 600;
   display: flex;
   flex-direction: column;
@@ -44,29 +49,29 @@
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 10px 12px;
+  padding: 10px 14px;
   border-radius: var(--radius-md);
   background: var(--bg-card);
   border: 1px solid var(--border-primary);
   box-shadow: var(--shadow-md);
-  font-size: 12px;
+  font-size: 12.5px;
   color: var(--text-primary);
 }
 
 .toast_success {
-  border-left: 3px solid #10b981;
+  border-left: 3px solid var(--status-green);
 }
 
 .toast_warning {
-  border-left: 3px solid #f59e0b;
+  border-left: 3px solid var(--status-amber);
 }
 
 .toast_error {
-  border-left: 3px solid #ef4444;
+  border-left: 3px solid var(--status-red);
 }
 
 .toast_info {
-  border-left: 3px solid #3b82f6;
+  border-left: 3px solid var(--accent-blue);
 }
 
 .toastClose {
@@ -77,3 +82,17 @@
   display: flex;
   align-items: center;
 }
+
+.fileRequest {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  border: 1px solid var(--border-primary);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+.fileRequest div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.fileRequest p { color: var(--text-secondary); }
+.fileRequest button { padding: 6px 10px; border: 1px solid var(--border-primary); border-radius: var(--radius-md); }
+.fileRequest button:last-child { color: var(--text-inverse); background: var(--accent-primary); border-color: var(--accent-primary); }

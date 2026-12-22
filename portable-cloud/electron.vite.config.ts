@@ -6,6 +6,9 @@ export default defineConfig({
   main: {},
   preload: {},
   renderer: {
+    build: {
+      license: { fileName: 'THIRD-PARTY-LICENSES.md' }
+    },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src')

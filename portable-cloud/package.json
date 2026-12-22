@@ -1,10 +1,9 @@
 {
   "name": "portable-cloud",
   "version": "1.0.0",
-  "description": "An Electron application with React and TypeScript",
+  "description": "Personal storage, local backups and encrypted peer-to-peer file sharing",
   "main": "./out/main/index.js",
-  "author": "example.com",
-  "homepage": "https://electron-vite.org",
+  "author": "Portable Cloud",
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",
@@ -16,14 +15,13 @@
     "build": "npm run typecheck && electron-vite build",
     "postinstall": "electron-builder install-app-deps",
     "build:unpack": "npm run build && electron-builder --dir",
-    "build:win": "npm run build && electron-builder --win",
+    "build:win": "node build/validate-production.cjs && npm run build && electron-builder --win --x64",
     "build:mac": "electron-vite build && electron-builder --mac",
-    "build:linux": "electron-vite build && electron-builder --linux"
+    "build:linux": "electron-vite build && electron-builder --linux",
+    "test": "node --test tests/*.test.cjs"
   },
   "dependencies": {
     "@electron-toolkit/utils": "^4.0.0",
-    "framer-motion": "^13.4.1",
-    "lucide-react": "^1.47.0",
     "yauzl": "^2.10.0"
   },
   "devDependencies": {
@@ -41,6 +39,8 @@
     "eslint-plugin-react": "^7.37.5",
     "eslint-plugin-react-hooks": "^7.0.1",
     "eslint-plugin-react-refresh": "^0.4.24",
+    "framer-motion": "^13.4.1",
+    "lucide-react": "^1.47.0",
     "prettier": "^3.7.4",
     "react": "^19.2.1",
     "react-dom": "^19.2.1",

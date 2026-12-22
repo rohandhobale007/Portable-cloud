@@ -4,39 +4,39 @@
   width: var(--sidebar-width);
   min-width: var(--sidebar-width);
   background: var(--bg-sidebar);
-  border-right: 1px solid var(--border-primary);
+  border-right: none;
   transition: width var(--transition-fast), min-width var(--transition-fast), background-color var(--transition-normal);
   user-select: none;
   overflow: hidden;
 }
 
 .sidebarCollapsed {
-  width: 58px;
-  min-width: 58px;
+  width: 60px;
+  min-width: 60px;
 }
 
 .scrollArea {
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: 10px 8px;
+  padding: 6px 10px 10px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
 }
 
 .section {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .sectionTitle {
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   letter-spacing: 0.08em;
   color: var(--text-tertiary);
-  padding: 2px 10px 4px;
+  padding: 4px 10px 5px;
   text-transform: uppercase;
 }
 
@@ -46,12 +46,13 @@
   align-items: center;
   gap: 10px;
   width: 100%;
-  height: 34px;
+  height: 33px;
   padding: 0 10px;
   border-radius: var(--radius-md);
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 500;
+  letter-spacing: -0.005em;
   transition: background-color var(--transition-fast), color var(--transition-fast);
   cursor: pointer;
   text-align: left;
@@ -68,24 +69,18 @@
 }
 
 .navItemActive {
-  background: var(--accent-blue-soft);
-  color: var(--accent-blue);
-  font-weight: 600;
+  background: var(--nav-active-bg);
+  color: var(--nav-active-text);
+  font-weight: 500;
 }
 
 .navItemActive:hover {
-  background: var(--accent-blue-soft);
-  color: var(--accent-blue);
+  background: var(--nav-active-bg);
+  color: var(--nav-active-text);
 }
 
 .activeIndicator {
-  position: absolute;
-  left: 0;
-  top: 7px;
-  bottom: 7px;
-  width: 3px;
-  background: var(--accent-blue);
-  border-radius: 0 3px 3px 0;
+  display: none;
 }
 
 .label {
@@ -105,7 +100,7 @@
 
 .footer {
   border-top: 1px solid var(--border-secondary);
-  padding: 8px;
+  padding: 8px 10px 10px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -114,15 +109,17 @@
 
 .collapseBtn {
   width: 100%;
-  height: 32px;
+  height: 31px;
   border-radius: var(--radius-md);
   display: flex;
   align-items: center;
   justify-content: center;
   gap: 8px;
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-tertiary);
   cursor: pointer;
+  transition: background-color var(--transition-fast), color var(--transition-fast);
 }
 
 .collapseBtn:hover {
@@ -132,7 +129,7 @@
 
 .tooltip {
   position: fixed;
-  left: 66px;
+  left: 68px;
   padding: 5px 10px;
   background: var(--bg-tooltip);
   color: var(--text-tooltip);

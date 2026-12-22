@@ -555,15 +555,20 @@ export default {
         })
       }
 
-      const iceServers = [
+      const defaultStunServers = [
         { urls: 'stun:stun.cloudflare.com:3478' },
         { urls: 'stun:stun.l.google.com:19302' }
       ]
       let turnActive = false
+      let turnReason = 'turn_not_configured'
+
+      const requestedTtl = Number(url.searchParams.get('ttl') || '3600')
+      const ttl = Number.isFinite(requestedTtl)
+        ? Math.min(86400, Math.max(300, Math.floor(requestedTtl)))
+        : 3600
 
       if (env.TURN_KEY_ID && env.TURN_API_TOKEN) {
         try {
-          const ttl = 3600
           const turnUrl = `https://rtc.live.cloudflare.com/v1/turn/keys/${env.TURN_KEY_ID}/credentials/generate`
           const res = await fetch(turnUrl, {
             method: 'POST',
@@ -576,21 +581,55 @@ export default {
 
           if (res.ok) {
             const data = await res.json()
-            if (Array.isArray(data.iceServers) && data.iceServers.length > 0) {
+            const rawServers = Array.isArray(data?.iceServers)
+              ? data.iceServers
+              : data?.iceServers && typeof data.iceServers === 'object'
+              ? [data.iceServers]
+              : []
+            const validTurnServers = rawServers.filter(
+              (s) => s && typeof s === 'object' && (typeof s.urls === 'string' || Array.isArray(s.urls))
+            )
+            if (validTurnServers.length > 0) {
               turnActive = true
-              return new Response(JSON.stringify({ iceServers: data.iceServers, turnActive }), {
-                headers: { ...corsHeaders(request), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+              turnReason = 'turn_active'
+              const hasStun = validTurnServers.some((s) => {
+                const urls = Array.isArray(s.urls) ? s.urls : [s.urls]
+                return urls.some((u) => typeof u === 'string' && u.startsWith('stun:'))
               })
+              const combined = hasStun ? validTurnServers : [...defaultStunServers, ...validTurnServers]
+              return new Response(
+                JSON.stringify({
+                  iceServers: combined,
+                  turnActive,
+                  turnReason,
+                  ttl,
+                  expiresAt: Math.floor(Date.now() / 1000) + ttl
+                }),
+                {
+                  headers: { ...corsHeaders(request), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+                }
+              )
             }
+            turnReason = 'turn_empty_response'
+          } else {
+            turnReason = 'turn_upstream_error'
           }
         } catch {
-          // Fall back to default STUN if TURN API call fails
+          turnReason = 'turn_upstream_error'
         }
       }
 
-      return new Response(JSON.stringify({ iceServers, turnActive }), {
-        headers: { ...corsHeaders(request), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
-      })
+      return new Response(
+        JSON.stringify({
+          iceServers: defaultStunServers,
+          turnActive,
+          turnReason,
+          ttl: 0
+        }),
+        {
+          headers: { ...corsHeaders(request), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }
+        }
+      )
     }
 
     // Room WebSocket upgrade endpoint (/room?id=...&token=...&exp=...&commit=...&role=host|viewer)

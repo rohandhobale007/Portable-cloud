@@ -113,7 +113,7 @@ function isPreviewable(file: FileItem): boolean {
   )
 }
 
-function FilesPage(): JSX.Element {
+function FilesPage({ initialFolder }: { initialFolder: { deviceId: string; folders: string[] } | null }): JSX.Element {
   const [view, setView] = useState<ViewMode>('grid')
   const [openedFile, setOpenedFile] = useState<FileItem | null>(null)
   const [infoHit, setInfoHit] = useState<SearchHit | null>(null)
@@ -152,6 +152,15 @@ function FilesPage(): JSX.Element {
     setForwardStack([])
     setSelectedPaths([])
   }, [activeDevice?.id, navigation.deviceId])
+
+  useEffect(() => {
+    if (initialFolder && initialFolder.deviceId === activeDevice?.id) {
+      setNavigation(initialFolder)
+      setForwardStack([])
+      setSearchInput('')
+      localStorage.setItem(`${LAST_LOC_PREFIX}${initialFolder.deviceId}`, JSON.stringify(initialFolder.folders))
+    }
+  }, [initialFolder])
 
   useEffect(() => {
     const timer = window.setTimeout(() => setDebouncedQuery(searchInput.trim()), 180)

@@ -9,10 +9,12 @@ import {
   Settings,
   Lock,
   RefreshCw,
-  AlertTriangle
+  AlertTriangle,
+  QrCode
 } from 'lucide-react'
 import { useP2P } from '../context/P2PContext'
 import { extractRoomCodeInput } from '../p2p/room-code'
+import QrScannerModal from '../components/QrScannerModal'
 import styles from './ConnectPage.module.css'
 
 interface ConnectPageProps {
@@ -37,6 +39,7 @@ function ConnectPage({ onOpenSettings }: ConnectPageProps): ReactElement {
   const [password, setPassword] = useState('')
   const [showPasswordField, setShowPasswordField] = useState(false)
   const [localError, setLocalError] = useState<string | null>(null)
+  const [scannerOpen, setScannerOpen] = useState(false)
   const autoJoinedRef = useRef(false)
 
   useEffect(() => {
@@ -192,6 +195,17 @@ function ConnectPage({ onOpenSettings }: ConnectPageProps): ReactElement {
             <span>{busy ? statusText : 'Connect'}</span>
           </button>
 
+          <button
+            type="button"
+            className={styles.pasteBtn}
+            style={{ width: '100%', justifyContent: 'center', height: 38 }}
+            onClick={() => setScannerOpen(true)}
+            disabled={busy}
+          >
+            <QrCode size={15} />
+            <span>Scan QR Code</span>
+          </button>
+
           {busy && (
             <div className={styles.stageRow}>
               <span className={styles.stageBadge}>{connectionStage.replace(/_/g, ' ')}</span>
@@ -244,6 +258,21 @@ function ConnectPage({ onOpenSettings }: ConnectPageProps): ReactElement {
           <span>Settings</span>
         </button>
       </motion.div>
+
+      <QrScannerModal
+        open={scannerOpen}
+        onClose={() => setScannerOpen(false)}
+        onDetected={(raw) => {
+          const extracted = extractRoomCodeInput(raw)
+          setCode(extracted || raw)
+          setLocalError(null)
+          if (extracted || raw.trim()) {
+            void joinRoom(extracted || raw.trim(), password || undefined).catch((err) => {
+              setLocalError(err instanceof Error ? err.message : 'Unable to connect. Check your network and try again.')
+            })
+          }
+        }}
+      />
     </div>
   )
 }

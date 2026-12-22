@@ -5,15 +5,17 @@
   align-items: center;
   padding: 14px 10px 12px;
   border-radius: var(--radius-lg);
+  border: 1px solid transparent;
   cursor: pointer;
-  transition: background-color var(--transition-fast), box-shadow var(--transition-fast);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast), box-shadow var(--transition-fast);
   user-select: none;
   text-align: center;
   gap: 8px;
 }
 
 .card:hover {
-  background: var(--bg-hover);
+  background: var(--bg-card-subtle);
+  border-color: var(--border-primary);
   box-shadow: var(--shadow-sm);
 }
 
@@ -55,14 +57,16 @@
   align-items: center;
   padding: 8px 12px;
   border-radius: var(--radius-md);
+  border: 1px solid transparent;
   gap: 12px;
   cursor: pointer;
-  transition: background-color var(--transition-fast);
+  transition: background-color var(--transition-fast), border-color var(--transition-fast);
   text-align: left;
 }
 
 .listCard:hover {
-  background: var(--bg-hover);
+  background: var(--bg-card-subtle);
+  border-color: var(--border-secondary);
 }
 
 .listCard .iconWrapper {

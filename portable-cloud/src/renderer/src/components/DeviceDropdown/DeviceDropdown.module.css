@@ -28,12 +28,12 @@
 }
 
 .online {
-  background: #4caf50;
+  background: var(--status-green);
 }
 
 .p2pActive {
-  background: #3b82f6;
-  box-shadow: 0 0 6px rgba(59, 130, 246, 0.6);
+  background: var(--accent-blue);
+  box-shadow: 0 0 6px var(--accent-blue-soft);
 }
 
 .offline {

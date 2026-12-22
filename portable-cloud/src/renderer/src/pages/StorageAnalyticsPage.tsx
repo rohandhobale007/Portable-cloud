@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import StorageReview from './StorageReview'
 import { PieChart, CopyCheck, Trash2, Loader2, XCircle, HardDrive, Folder } from 'lucide-react'
 import { useDevices } from '../context/useDevices'
 import { useNas } from '../context/NasContext'
@@ -53,10 +54,7 @@ export default function StorageAnalyticsPage(): JSX.Element {
 
   useEffect(() => {
     if (!activeDevice || activeDevice.source === 'remote' || !window.nasApi?.recordStorageSnapshot) return
-    const parseGb = (label?: string): number => {
-      const m = /([\d.]+)\s*GB/i.exec(label || '')
-      return m ? Math.round(Number(m[1]) * 1024 ** 3) : 0
-    }
+    if (activeDevice.totalBytes === undefined || activeDevice.usedBytes === undefined || activeDevice.freeBytes === undefined) return
     const lastForDrive = snapshots.find((s) => s.driveId === activeDevice.id)
     const now = Date.now()
     if (lastForDrive && now - Date.parse(lastForDrive.ts) < 5 * 60 * 1000) return
@@ -65,9 +63,9 @@ export default function StorageAnalyticsPage(): JSX.Element {
         driveId: activeDevice.id,
         driveName: activeDevice.name,
         usedPercent: activeDevice.usedPercent || 0,
-        totalBytes: parseGb(activeDevice.capacity),
-        usedBytes: parseGb(activeDevice.used),
-        freeBytes: parseGb(activeDevice.freeCapacity)
+        totalBytes: activeDevice.totalBytes,
+        usedBytes: activeDevice.usedBytes,
+        freeBytes: activeDevice.freeBytes
       })
       .then((next) => {
         if (Array.isArray(next)) setSnapshots(next)
@@ -154,6 +152,7 @@ export default function StorageAnalyticsPage(): JSX.Element {
         </div>
       </header>
 
+      <StorageReview duplicateCount={dupGroups?.length ?? null} />
       {/* Proportional Category Bar + Breakdown */}
       <section className={styles.card}>
         <div className={styles.cardHeader}>
@@ -164,7 +163,7 @@ export default function StorageAnalyticsPage(): JSX.Element {
           <span className={styles.statMeta}>{storageBreakdown.totalFolders.toLocaleString()} folders indexed</span>
         </div>
 
-        <div className={styles.barTrack} style={{ height: 14 }}>
+        <div className={styles.barTrack} style={{ height: 14, display: 'flex' }}>
           {categories.map((c) =>
             c.pct > 0 ? (
               <div

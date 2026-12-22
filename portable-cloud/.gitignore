@@ -1,6 +1,9 @@
 node_modules
 dist
+release/
+tmp/python-*-embed-amd64.zip
 out
 .DS_Store
 .eslintcache
 *.log*
+.env.production

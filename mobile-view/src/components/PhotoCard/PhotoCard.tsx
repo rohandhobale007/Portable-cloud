@@ -18,6 +18,24 @@ const photoObserver =
         { rootMargin: '400px' }
       )
 
+const MAX_CONCURRENT_MOBILE_THUMBS = 4
+let activeMobileThumbs = 0
+const mobileThumbWaiters: Array<() => void> = []
+
+async function withMobileThumbSlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeMobileThumbs >= MAX_CONCURRENT_MOBILE_THUMBS) {
+    await new Promise<void>((resolve) => mobileThumbWaiters.push(resolve))
+  }
+  activeMobileThumbs += 1
+  try {
+    return await fn()
+  } finally {
+    activeMobileThumbs -= 1
+    const next = mobileThumbWaiters.shift()
+    if (next) next()
+  }
+}
+
 interface PhotoCardProps {
   photo: Photo
   onClick: () => void
@@ -31,7 +49,7 @@ function PhotoCard({ photo, onClick }: PhotoCardProps): ReactElement {
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
 
   const { activeDevice } = useDevices()
-  const { getRemoteFileBlob } = useP2P()
+  const { getRemoteFileBlob, getRemotePhotoThumbnail } = useP2P()
 
   useEffect(() => {
     const card = cardRef.current
@@ -51,18 +69,29 @@ function PhotoCard({ photo, onClick }: PhotoCardProps): ReactElement {
     let objectUrl: string | null = null
     setError(false)
 
-    getRemoteFileBlob(activeDevice, photo.id, 'image/jpeg', undefined, controller.signal)
-      .then((blob) => {
-        if (!controller.signal.aborted) {
-          objectUrl = URL.createObjectURL(blob)
-          setBlobUrl(objectUrl)
-        }
-      })
-      .catch((err) => {
-        if (!controller.signal.aborted && err?.message !== 'Transfer cancelled') {
-          setError(true)
-        }
-      })
+    void withMobileThumbSlot(async () => {
+      if (controller.signal.aborted) return
+      const thumbDataUrl = await getRemotePhotoThumbnail(
+        activeDevice,
+        photo.id,
+        'sm',
+        controller.signal
+      ).catch(() => null)
+      if (controller.signal.aborted) return
+      if (thumbDataUrl) {
+        setBlobUrl(thumbDataUrl)
+        return
+      }
+      const blob = await getRemoteFileBlob(activeDevice, photo.id, 'image/jpeg', undefined, controller.signal)
+      if (!controller.signal.aborted) {
+        objectUrl = URL.createObjectURL(blob)
+        setBlobUrl(objectUrl)
+      }
+    }).catch((err) => {
+      if (!controller.signal.aborted && err?.message !== 'Transfer cancelled') {
+        setError(true)
+      }
+    })
 
     return () => {
       controller.abort()
@@ -70,7 +99,7 @@ function PhotoCard({ photo, onClick }: PhotoCardProps): ReactElement {
         URL.revokeObjectURL(objectUrl)
       }
     }
-  }, [nearViewport, activeDevice, photo.id, getRemoteFileBlob])
+  }, [nearViewport, activeDevice, photo.id, getRemoteFileBlob, getRemotePhotoThumbnail])
 
   return (
     <button

@@ -22,7 +22,7 @@ type VideoSort = 'newest' | 'oldest' | 'largest' | 'name'
 
 function findVideos(items: FileItem[]): VideoEntry[] {
   return items.flatMap((file) => [
-    ...(file.type === 'video'
+    ...(file.type === 'video' && !file.name.startsWith('._')
       ? [
           {
             id: file.id,
@@ -103,7 +103,7 @@ function VideoThumbCard({
 
 function VideosPage(): ReactElement {
   const { activeDevice, isLoadingFiles } = useDevices()
-  const { getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, getRemoteVideoThumbnail, downloadRemoteFile } = useP2P()
+  const { getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, prepareRemoteVideoPreview, getRemoteVideoThumbnail, downloadRemoteFile } = useP2P()
 
   const allVideos = useMemo(() => findVideos(activeDevice?.files ?? []), [activeDevice?.files])
   const [searchQuery, setSearchQuery] = useState('')
@@ -114,6 +114,7 @@ function VideosPage(): ReactElement {
   const [loadingProgress, setLoadingProgress] = useState<number | null>(null)
   const [preparingLabel, setPreparingLabel] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
+  const [forcePreview, setForcePreview] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
   const [downloadBusy, setDownloadBusy] = useState(false)
 
@@ -176,23 +177,34 @@ function VideosPage(): ReactElement {
       if (controller.signal.aborted) return
 
       const support = checkBrowserVideoSupport(active.name, probe)
-      if (!support.supported) {
-        setPreparingLabel(null)
-        setLoadingProgress(null)
-        setErrorMsg(support.reason || UNSUPPORTED_VIDEO_MESSAGE)
-        return
+      let playbackMime = support.playbackMimeType
+      let targetSize = active.rawSize
+      let usePreview = false
+
+      if (!support.supported || forcePreview) {
+        setPreparingLabel('Preparing compatible preview on host…')
+        const preview = await prepareRemoteVideoPreview(activeDevice, active.path).catch(() => null)
+        if (controller.signal.aborted) return
+        if (!preview?.ready || !preview.previewSize) {
+          setPreparingLabel(null)
+          setLoadingProgress(null)
+          setErrorMsg(preview?.error || support.reason || UNSUPPORTED_VIDEO_MESSAGE)
+          return
+        }
+        setForcePreview(true)
+        playbackMime = 'video/mp4'
+        targetSize = preview.previewSize
+        usePreview = true
       }
 
-      const playbackMime = support.playbackMimeType
-
-      if (active.rawSize > 0 && supportsServiceWorkerStreaming()) {
+      if (targetSize > 0 && supportsServiceWorkerStreaming()) {
         setPreparingLabel('Starting progressive P2P stream…')
         const stream = await createProgressiveStreamUrl({
-          fileName: active.name,
+          fileName: usePreview ? `${active.name}.preview.mp4` : active.name,
           mimeType: playbackMime,
-          totalSize: active.rawSize,
+          totalSize: targetSize,
           fetchRange: (offset, length, sig) =>
-            getRemoteFileRange(activeDevice, active.path, offset, length, playbackMime, sig),
+            getRemoteFileRange(activeDevice, active.path, offset, length, playbackMime, sig, usePreview),
           onError: (err) => {
             if (!controller.signal.aborted && err.message !== 'Transfer cancelled') {
               setErrorMsg(err.message)
@@ -213,7 +225,7 @@ function VideosPage(): ReactElement {
         }
       }
 
-      if (active.rawSize > limitBytes) {
+      if (targetSize > limitBytes) {
         setPreparingLabel(null)
         setLoadingProgress(null)
         setErrorMsg(
@@ -232,7 +244,8 @@ function VideosPage(): ReactElement {
         (p) => {
           if (!controller.signal.aborted) setLoadingProgress(p)
         },
-        controller.signal
+        controller.signal,
+        usePreview
       )
       if (!controller.signal.aborted) {
         objectUrl = URL.createObjectURL(blob)
@@ -256,7 +269,7 @@ function VideosPage(): ReactElement {
         URL.revokeObjectURL(objectUrl)
       }
     }
-  }, [active?.id, activeDevice, reloadKey, getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo])
+  }, [active?.id, activeDevice, reloadKey, forcePreview, getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, prepareRemoteVideoPreview])
 
   return (
     <div>
@@ -335,7 +348,10 @@ function VideosPage(): ReactElement {
             key={video.id}
             video={video}
             fetchThumbnail={fetchThumb}
-            onSelect={() => setActive(video)}
+            onSelect={() => {
+              setForcePreview(false)
+              setActive(video)
+            }}
           />
         ))}
       </div>
@@ -429,7 +445,15 @@ function VideosPage(): ReactElement {
                     fileName={active.name}
                     fileSize={active.size}
                     streamMode={streamMode}
-                    onCodecError={() => setErrorMsg(UNSUPPORTED_VIDEO_MESSAGE)}
+                    onCodecError={() => {
+                      if (!forcePreview) {
+                        setForcePreview(true)
+                        setVideoSrcUrl(null)
+                        setReloadKey((k) => k + 1)
+                      } else {
+                        setErrorMsg(UNSUPPORTED_VIDEO_MESSAGE)
+                      }
+                    }}
                     onNetworkError={(msg) => setErrorMsg(msg)}
                     onRetry={() => setReloadKey((k) => k + 1)}
                     onDownload={() => triggerDownload(active)}

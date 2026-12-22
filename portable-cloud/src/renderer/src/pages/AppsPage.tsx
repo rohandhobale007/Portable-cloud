@@ -14,9 +14,9 @@ const ROUTE_FOR_APP: Record<NasAppIntegration['id'], Page> = {
   'media-library': 'photos',
   'thumbnail-service': 'videos',
   'search-indexer': 'analytics',
-  'backup-engine': 'backup',
-  'system-monitor': 'monitor',
-  'p2p-relay': 'network'
+  'backup-engine': 'dashboard',
+  'system-monitor': 'dashboard',
+  'p2p-relay': 'sharing'
 }
 
 export default function AppsPage({ onNavigate }: AppsPageProps): JSX.Element {
@@ -31,18 +31,19 @@ export default function AppsPage({ onNavigate }: AppsPageProps): JSX.Element {
   }, [])
 
   const getHealth = (app: NasAppIntegration): { ok: boolean; text: string } => {
-    if (!app.enabled) return { ok: false, text: 'Disabled' }
+    if (!app.enabled && (app.id === 'search-indexer' || app.id === 'thumbnail-service')) return { ok: false, text: 'Disabled' }
     switch (app.id) {
       case 'thumbnail-service':
+        if (ffprobeOk === null) return { ok: false, text: 'Checking media tools' }
         return ffprobeOk === false
-          ? { ok: false, text: 'FFmpeg unavailable (fallback icons)' }
-          : { ok: true, text: 'FFmpeg / FFprobe Active' }
+          ? { ok: false, text: 'FFprobe unavailable' }
+          : { ok: true, text: 'FFprobe available' }
       case 'search-indexer':
         return { ok: true, text: `${indexEntries.length.toLocaleString()} items indexed` }
       case 'p2p-relay':
         return { ok: true, text: `Signaling: ${signalingStatus}${turnActive ? ' · TURN Ready' : ''}` }
       default:
-        return { ok: true, text: 'Running' }
+        return { ok: true, text: 'Available' }
     }
   }
 
@@ -67,7 +68,8 @@ export default function AppsPage({ onNavigate }: AppsPageProps): JSX.Element {
                   <Blocks size={15} color="var(--accent-blue)" />
                   <span>{app.name}</span>
                 </span>
-                <ToggleSwitch isOn={app.enabled} onToggle={() => toggleIntegration(app.id)} />
+                {(app.id === 'search-indexer' || app.id === 'thumbnail-service') &&
+                  <ToggleSwitch isOn={app.enabled} onToggle={() => toggleIntegration(app.id)} />}
               </div>
 
               <p className={styles.statMeta} style={{ lineHeight: 1.55 }}>

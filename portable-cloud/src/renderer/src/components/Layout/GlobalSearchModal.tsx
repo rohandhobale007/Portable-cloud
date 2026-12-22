@@ -8,6 +8,7 @@ import type { Page } from './Sidebar'
 interface GlobalSearchModalProps {
   isOpen: boolean
   onClose: () => void
+  onOpenFolder: (entry: IndexedEntry) => void
   onNavigate: (page: Page) => void
 }
 
@@ -38,7 +39,7 @@ function iconFor(type: FileItem['type']): JSX.Element {
   }
 }
 
-export default function GlobalSearchModal({ isOpen, onClose, onNavigate }: GlobalSearchModalProps): JSX.Element | null {
+export default function GlobalSearchModal({ isOpen, onClose, onNavigate, onOpenFolder }: GlobalSearchModalProps): JSX.Element | null {
   const { activeDevice } = useDevices()
   const {
     indexEntries,
@@ -56,7 +57,9 @@ export default function GlobalSearchModal({ isOpen, onClose, onNavigate }: Globa
   useEffect(() => {
     if (!isOpen) return
     setQuery('')
-    window.setTimeout(() => inputRef.current?.focus(), 40)
+    setTypeFilter('all')
+    const timer = window.setTimeout(() => inputRef.current?.focus(), 40)
+    return () => window.clearTimeout(timer)
   }, [isOpen])
 
   const results = useMemo(() => {
@@ -80,7 +83,7 @@ export default function GlobalSearchModal({ isOpen, onClose, onNavigate }: Globa
   const handleOpenHit = (entry: IndexedEntry): void => {
     if (query.trim()) recordSearchQuery(query.trim())
     if (entry.type === 'folder') {
-      onNavigate('files')
+      onOpenFolder(entry)
       onClose()
       return
     }
@@ -109,6 +112,21 @@ export default function GlobalSearchModal({ isOpen, onClose, onNavigate }: Globa
       }}
     >
       <div
+        role="dialog"
+        aria-label="Search drive"
+        aria-modal="true"
+        onKeyDown={e => {
+          const buttons = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[data-search-hit]'))
+          const current = buttons.indexOf(document.activeElement as HTMLButtonElement)
+          if (buttons.length && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+            e.preventDefault()
+            const next = current < 0 ? (e.key === 'ArrowDown' ? 0 : buttons.length - 1) :
+              (current + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length
+            buttons[next].focus()
+          } else if (e.key === 'Enter' && document.activeElement === inputRef.current) {
+            buttons[0]?.click()
+          }
+        }}
         onClick={(e) => e.stopPropagation()}
         style={{
           width: 'min(640px, 92vw)',
@@ -250,6 +268,7 @@ export default function GlobalSearchModal({ isOpen, onClose, onNavigate }: Globa
                 </div>
                 {hits.map((hit) => (
                   <button
+                    data-search-hit
                     key={hit.id}
                     type="button"
                     onClick={() => handleOpenHit(hit)}

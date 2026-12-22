@@ -45,7 +45,7 @@ function sanitizeSvg(rawSvg: string): string {
 
 function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileViewerProps): JSX.Element {
   const { activeDevice } = useDevices()
-  const { getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, downloadRemoteFile, goOnline, pushToast } = useP2P()
+  const { getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, prepareRemoteVideoPreview, downloadRemoteFile, goOnline, pushToast } = useP2P()
 
   const [blobUrl, setBlobUrl] = useState<string | null>(null)
   const [streamMode, setStreamMode] = useState<'progressive' | 'local' | 'buffered'>('buffered')
@@ -59,6 +59,7 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
   const [wordPreview, setWordPreview] = useState<{ path: string; paragraphs: string[]; error?: string } | null>(null)
   const [textPreview, setTextPreview] = useState<string | null>(null)
   const [videoCodecError, setVideoCodecError] = useState<string | null>(null)
+  const [forcePreview, setForcePreview] = useState(false)
   const [imageZoom, setImageZoom] = useState(1)
 
   const isRemote = Boolean(file?.url?.startsWith('webrtc:') || activeDevice?.source === 'remote')
@@ -89,7 +90,9 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
     return () => window.removeEventListener('keydown', onKey)
   }, [file, onClose, prevImage, nextImage, onSelectFile])
 
-  // Stream remote file or fetch local preview cleanly (revoking created Blob URLs on unmount)
+  useEffect(() => {
+    setForcePreview(false)
+  }, [file?.id])
   useEffect(() => {
     setBlobUrl(null)
     setStreamProgress(null)
@@ -109,25 +112,31 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
       if (isVideo) {
         setIsPreparingMedia(true)
         setStreamMode('local')
-        void (window.deviceApi.probeVideo ? window.deviceApi.probeVideo(file.path).catch(() => null) : Promise.resolve(null)).then(
-          (probe) => {
+        void (async () => {
+          const probe = await (window.deviceApi.probeVideo ? window.deviceApi.probeVideo(file.path).catch(() => null) : Promise.resolve(null))
+          if (cancelled) return
+          const support = checkBrowserVideoSupport(file.name, probe)
+          if (!support.supported || forcePreview) {
+            const preview = await window.deviceApi.getVideoPreview?.(file.path).catch(() => null)
             if (cancelled) return
-            const support = checkBrowserVideoSupport(file.name, probe)
             setIsPreparingMedia(false)
-            if (!support.supported) {
-              setVideoCodecError(support.reason || UNSUPPORTED_VIDEO_MESSAGE)
+            if (preview?.ready && preview.previewUrl) {
+              setForcePreview(true)
+              setBlobUrl(preview.previewUrl)
               return
             }
-            setBlobUrl(file.url ?? null)
+            setVideoCodecError(preview?.error || support.reason || UNSUPPORTED_VIDEO_MESSAGE)
+            return
           }
-        )
+          setIsPreparingMedia(false)
+          setBlobUrl(file.url ?? null)
+        })()
         return () => {
           cancelled = true
         }
       }
       if (extension === 'svg' && file.url) {
-        void fetch(file.url)
-          .then((res) => res.text())
+        void window.deviceApi.previewText(file.path)
           .then((rawSvg) => {
             if (cancelled) return
             const cleanBlob = new Blob([sanitizeSvg(rawSvg)], { type: 'image/svg+xml' })
@@ -135,11 +144,10 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
             setBlobUrl(objectUrl)
           })
           .catch(() => {
-            if (!cancelled) setBlobUrl(file.url ?? null)
+            if (!cancelled) setBlobUrl(null)
           })
       } else if (isTextPreviewable && file.url) {
-        void fetch(file.url)
-          .then((res) => res.text())
+        void window.deviceApi.previewText(file.path)
           .then((txt) => {
             if (!cancelled) setTextPreview(txt.slice(0, 300_000))
           })
@@ -163,24 +171,35 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
     if (isVideo || file.type === 'audio') {
       setIsPreparingMedia(true)
       void (async () => {
+        let targetSize = fileSizeBytes
+        let usePreview = false
         if (isVideo) {
           const probe = await probeRemoteVideo(activeDevice, file.path).catch(() => null)
           if (cancelled) return
           const support = checkBrowserVideoSupport(file.name, probe)
-          if (!support.supported) {
-            setIsPreparingMedia(false)
-            setVideoCodecError(support.reason || UNSUPPORTED_VIDEO_MESSAGE)
-            return
+          if (!support.supported || forcePreview) {
+            const preview = await prepareRemoteVideoPreview(activeDevice, file.path).catch(() => null)
+            if (cancelled) return
+            if (!preview?.ready || !preview.previewSize) {
+              setIsPreparingMedia(false)
+              setVideoCodecError(preview?.error || support.reason || UNSUPPORTED_VIDEO_MESSAGE)
+              return
+            }
+            setForcePreview(true)
+            mime = 'video/mp4'
+            targetSize = preview.previewSize
+            usePreview = true
+          } else {
+            mime = support.playbackMimeType
           }
-          mime = support.playbackMimeType
         }
 
         const stream = await openLoopbackRangeStream({
-          fileName: file.name,
+          fileName: usePreview ? `${file.name}.preview.mp4` : file.name,
           mimeType: mime,
-          totalSize: fileSizeBytes,
+          totalSize: targetSize,
           fetchRange: (offset, length, sig) =>
-            getRemoteFileRange(activeDevice, file.path, offset, length, mime, sig)
+            getRemoteFileRange(activeDevice, file.path, offset, length, mime, sig, usePreview)
         })
         if (cancelled) {
           stream?.cleanup()
@@ -204,7 +223,8 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
           (p) => {
             if (!cancelled) setStreamProgress(p)
           },
-          abortCtrl.signal
+          abortCtrl.signal,
+          usePreview
         )
         if (!cancelled) {
           objectUrl = URL.createObjectURL(blob)
@@ -264,7 +284,7 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
       abortCtrl.abort()
       if (objectUrl) URL.revokeObjectURL(objectUrl)
     }
-  }, [file?.path, file?.url, file?.size, file?.type, isRemote, isVideo, activeDevice, streamReloadKey, getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, extension, isTextPreviewable])
+  }, [file?.path, file?.url, file?.size, file?.type, isRemote, isVideo, activeDevice?.id, streamReloadKey, forcePreview, getRemoteFileBlob, getRemoteFileRange, probeRemoteVideo, prepareRemoteVideoPreview, extension, isTextPreviewable])
 
   const mediaUrl = blobUrl ?? (isRemote || extension === 'svg' ? '' : (file?.url ?? ''))
 
@@ -311,8 +331,9 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
     setDownloading(true)
     setDownloadSuccess(null)
     try {
-      await downloadRemoteFile(activeDevice, file)
-      setDownloadSuccess(`Saved to Downloads: ${file.name}`)
+      if (isRemote) await downloadRemoteFile(activeDevice, file)
+      else if (!(await window.deviceApi.saveLocalCopy(file.path))) return
+      setDownloadSuccess(`Saved ${file.name}`)
       setTimeout(() => setDownloadSuccess(null), 4000)
     } catch (err: unknown) {
       pushToast(`Download failed: ${err instanceof Error ? err.message : 'Error saving file'}`, 'error')
@@ -394,7 +415,7 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
                     {sharingFile ? 'Sharing…' : sharedFileCode ? `Shared (${sharedFileCode})` : 'Share Link'}
                   </button>
                 )}
-                {isRemote && (
+                {(isRemote || (!isImage && !isVideo && !isPdf && !isTextPreviewable)) && (
                   <button
                     className={styles.downloadBtn}
                     onClick={handleDownload}
@@ -407,7 +428,7 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
                     ) : (
                       <Download size={13} />
                     )}
-                    {downloading ? 'Downloading…' : downloadSuccess ? 'Saved' : 'Save to Disk'}
+                    {downloading ? 'Downloading…' : downloadSuccess ? 'Saved' : isRemote ? 'Save to Disk' : 'Save a copy'}
                   </button>
                 )}
                 <button className={styles.close} onClick={onClose} aria-label="Close viewer">
@@ -520,7 +541,15 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
                   fileName={file.name}
                   fileSize={formatFileSize(file.size)}
                   streamMode={streamMode}
-                  onCodecError={(msg) => setVideoCodecError(msg)}
+                  onCodecError={(msg) => {
+                    if (!forcePreview) {
+                      setForcePreview(true)
+                      setBlobUrl(null)
+                      setStreamReloadKey((k) => k + 1)
+                    } else {
+                      setVideoCodecError(msg)
+                    }
+                  }}
                   onNetworkError={(msg) => setVideoCodecError(msg)}
                   onRetry={() => {
                     setVideoCodecError(null)
@@ -554,7 +583,7 @@ function FileViewer({ file, imageSiblings = [], onSelectFile, onClose }: FileVie
                     ))
                   ) : (
                     <p className={styles.hint}>
-                      Legacy .doc files cannot be rendered in the viewer.
+                      Preview is unavailable for this format. Save a copy to open it in a compatible application.
                     </p>
                   )}
                 </article>

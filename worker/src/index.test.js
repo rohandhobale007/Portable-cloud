@@ -293,3 +293,91 @@ test('Directory Durable Object persists short codes across restart and distingui
   assert.equal(offlineRes.status, 410)
   assert.equal((await offlineRes.json()).code, 'HOST_OFFLINE')
 })
+
+test('/turn-credentials enforces auth, handles Cloudflare object & array ICE payloads, and falls back to STUN cleanly', async () => {
+  const { env, ticket } = await createTicket()
+
+  // Missing or invalid token rejected
+  const unauth = await worker.fetch(
+    new Request(`https://worker.test/turn-credentials?id=${ticket.roomId}&role=viewer`, {
+      headers: { 'CF-Connecting-IP': '203.0.113.70' }
+    }),
+    env,
+    {}
+  )
+  assert.equal(unauth.status, 403)
+
+  // No TURN keys -> STUN fallback with turnActive=false
+  const turnQuery = new URLSearchParams({
+    id: ticket.roomId,
+    token: ticket.viewerToken,
+    exp: String(ticket.expiresAt),
+    commit: commitment,
+    role: 'viewer',
+    ttl: '1800'
+  })
+  const noTurn = await worker.fetch(
+    new Request(`https://worker.test/turn-credentials?${turnQuery}`, {
+      headers: { 'CF-Connecting-IP': '203.0.113.71' }
+    }),
+    env,
+    {}
+  )
+  assert.equal(noTurn.status, 200)
+  const noTurnData = await noTurn.json()
+  assert.equal(noTurnData.turnActive, false)
+  assert.equal(noTurnData.turnReason, 'turn_not_configured')
+  assert.ok(noTurnData.iceServers.some((s) => String(s.urls).startsWith('stun:')))
+
+  // Mock Cloudflare Realtime TURN returning single-object iceServers (without stun:)
+  const originalFetch = globalThis.fetch
+  const envWithTurn = { ...env, TURN_KEY_ID: 'turn-key-123', TURN_API_TOKEN: 'turn-secret-abc' }
+  try {
+    globalThis.fetch = async (input, init) => {
+      assert.match(String(input), /rtc\.live\.cloudflare\.com\/v1\/turn\/keys\/turn-key-123\/credentials\/generate/)
+      assert.equal(init?.headers?.Authorization, 'Bearer turn-secret-abc')
+      return new Response(
+        JSON.stringify({
+          iceServers: {
+            urls: ['turn:turn.cloudflare.com:3478?transport=udp', 'turns:turn.cloudflare.com:5349?transport=tcp'],
+            username: 'u-temp',
+            credential: 'c-temp'
+          }
+        }),
+        { status: 201, headers: { 'Content-Type': 'application/json' } }
+      )
+    }
+    const objRes = await worker.fetch(
+      new Request(`https://worker.test/turn-credentials?${turnQuery}`, {
+        headers: { 'CF-Connecting-IP': '203.0.113.72' }
+      }),
+      envWithTurn,
+      {}
+    )
+    assert.equal(objRes.status, 200)
+    const objData = await objRes.json()
+    assert.equal(objData.turnActive, true)
+    assert.equal(objData.turnReason, 'turn_active')
+    assert.equal(objData.ttl, 1800)
+    assert.ok(objData.expiresAt > Math.floor(Date.now() / 1000))
+    assert.ok(objData.iceServers.some((s) => String(s.urls).startsWith('stun:')))
+    assert.ok(objData.iceServers.some((s) => Array.isArray(s.urls) && s.username === 'u-temp'))
+
+    // Upstream failure falls back to STUN safely without leaking secrets
+    globalThis.fetch = async () => new Response('Upstream error', { status: 502 })
+    const errRes = await worker.fetch(
+      new Request(`https://worker.test/turn-credentials?${turnQuery}`, {
+        headers: { 'CF-Connecting-IP': '203.0.113.73' }
+      }),
+      envWithTurn,
+      {}
+    )
+    assert.equal(errRes.status, 200)
+    const errData = await errRes.json()
+    assert.equal(errData.turnActive, false)
+    assert.equal(errData.turnReason, 'turn_upstream_error')
+    assert.equal(JSON.stringify(errData).includes('turn-secret-abc'), false)
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
